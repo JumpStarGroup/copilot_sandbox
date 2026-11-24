@@ -1,0 +1,58 @@
+# Environment configuration and copies; only the root template is versioned.
+.env*
+*.env
+*.env.*
+!/.env.example
+
+# Local certificates and private keys.
+certs/
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Python dependencies, caches and test output.
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Frontend dependencies and generated output.
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local databases, dumps, backups and logs.
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.sql
+*.sql.gz
+*.dump
+*.bak
+backups/
+*.log
+
+# Personal editor and OS files.
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

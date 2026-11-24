@@ -1,0 +1,38 @@
+services:
+  mysql:
+    extends:
+      file: compose.shared.yaml
+      service: mysql
+
+  api:
+    extends:
+      file: compose.shared.yaml
+      service: api
+
+  worker:
+    extends:
+      file: compose.worker.yaml
+      service: worker
+
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "${WEB_BIND_ADDRESS:-127.0.0.1}:${WEB_HTTPS_PORT:-8443}:8443"
+    volumes:
+      - type: bind
+        source: ${TLS_CERT_FILE:?TLS_CERT_FILE is required}
+        target: /etc/nginx/tls/server.crt
+        read_only: true
+      - type: bind
+        source: ${TLS_KEY_FILE:?TLS_KEY_FILE is required}
+        target: /etc/nginx/tls/server.key
+        read_only: true
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  mysql_data:

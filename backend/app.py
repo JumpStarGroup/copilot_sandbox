@@ -1,0 +1,813 @@
+import hmac
+import os
+import secrets
+import time
+from datetime import datetime, timedelta, timezone
+from functools import wraps
+from urllib.parse import urlencode, urlsplit
+
+import jwt
+import requests
+from flask import Flask, g, jsonify, redirect, request, session
+from sqlalchemy import create_engine, or_, select, text, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from .azure_sandboxes import AmbiguousOperationError, AzureSandboxError, create_client_from_env
+from .database import require_current_schema
+from .device_codes import DeviceCodeCipher, DeviceCodeError
+from .models import AuditEntry, SandboxRequest, SandboxResource, User
+from .service import (
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+    ServiceError,
+    audit as append_audit,
+    cancel_activation,
+    confirm_readiness,
+    decide_request,
+    delete_resource,
+    enqueue_activation,
+    finish_pat_submission,
+    enqueue_resource_operation,
+    has_resource_authorization,
+    has_valid_authorization,
+    reconcile_created_resource,
+    refresh_resource_status,
+    retry_resource,
+    propose_environment_name,
+    reserve_pat_activation,
+    submit_request,
+    withdraw_request,
+)
+
+
+def create_app(config=None):
+    app = Flask(__name__)
+    app.config.from_mapping(
+        SECRET_KEY=os.getenv("APP_SECRET"),
+        JWT_SECRET=os.getenv("JWT_SECRET"),
+        DEVICE_CODE_KEY=os.getenv("DEVICE_CODE_KEY"),
+        DATABASE_URL=os.getenv("DATABASE_URL"),
+        GITHUB_CLIENT_ID=os.getenv("GITHUB_CLIENT_ID"),
+        GITHUB_CLIENT_SECRET=os.getenv("GITHUB_CLIENT_SECRET"),
+        PUBLIC_BASE_URL=os.getenv("PUBLIC_BASE_URL", "http://localhost:8080"),
+        ADMIN_GITHUB_LOGINS=os.getenv("ADMIN_GITHUB_LOGINS", "JunQianz_Microsoft"),
+        COOKIE_SECURE=os.getenv("COOKIE_SECURE", "true").lower() == "true",
+        APPROVAL_ONLY=os.getenv("APPROVAL_ONLY", "false").lower() == "true",
+        ACTIVATION_AVAILABLE=False,
+        PAT_ACTIVATION_AVAILABLE=os.getenv("PAT_ACTIVATION_AVAILABLE", "false").lower() == "true",
+        REQUIRE_MIGRATED_DB=True,
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+    )
+    if config:
+        app.config.update(config)
+    if app.config["ACTIVATION_AVAILABLE"] and not app.testing:
+        raise RuntimeError("Sandbox activation is available only in isolated tests until the Azure integration is verified.")
+    try:
+        app.extensions["device_code_cipher"] = (
+            DeviceCodeCipher(app.config["DEVICE_CODE_KEY"]) if app.config["DEVICE_CODE_KEY"] else None
+        )
+    except DeviceCodeError:
+        raise RuntimeError("DEVICE_CODE_KEY is invalid.") from None
+    for key in ("SECRET_KEY", "JWT_SECRET"):
+        if not app.config[key] or len(app.config[key]) < 32:
+            raise RuntimeError(f"{key} must contain at least 32 characters.")
+    if not app.config["DATABASE_URL"]:
+        raise RuntimeError("DATABASE_URL is required.")
+    for key in ("GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"):
+        if not app.config[key]:
+            raise RuntimeError(f"{key} is required.")
+    base_url = urlsplit(app.config["PUBLIC_BASE_URL"])
+    if (
+        base_url.scheme not in ("http", "https")
+        or not base_url.hostname
+        or base_url.path not in ("", "/")
+        or base_url.query
+        or base_url.fragment
+        or base_url.username is not None
+        or base_url.password is not None
+    ):
+        raise RuntimeError("PUBLIC_BASE_URL must be an HTTP(S) origin.")
+    try:
+        base_url.port
+    except ValueError:
+        raise RuntimeError("PUBLIC_BASE_URL has an invalid port.") from None
+    if not app.config["COOKIE_SECURE"] and base_url.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise RuntimeError("Insecure cookies are allowed only for a localhost origin.")
+    if base_url.scheme != "https" and base_url.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise RuntimeError("A non-localhost PUBLIC_BASE_URL must use HTTPS.")
+    if base_url.scheme == "https" and not app.config["COOKIE_SECURE"]:
+        raise RuntimeError("HTTPS origins require secure cookies.")
+    app.config["SESSION_COOKIE_SECURE"] = app.config["COOKIE_SECURE"]
+    app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
+    app.extensions["db_engine"] = create_engine(
+        app.config["DATABASE_URL"], pool_pre_ping=True, hide_parameters=True
+    )
+    if app.config["REQUIRE_MIGRATED_DB"]:
+        require_current_schema(app.extensions["db_engine"])
+    app.extensions["admin_logins"] = {
+        item.strip().lower()
+        for item in app.config["ADMIN_GITHUB_LOGINS"].replace("，", ",").split(",")
+        if item.strip()
+    }
+
+    def db():
+        if "db" not in g:
+            g.db = Session(app.extensions["db_engine"], expire_on_commit=False)
+        return g.db
+
+    @app.teardown_appcontext
+    def close_db(_error):
+        database = g.pop("db", None)
+        if database is not None:
+            database.close()
+
+    @app.after_request
+    def protect_activation_responses(response):
+        if request.path.startswith("/api/v1/resources/") and request.path.endswith("/activation"):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
+            response.vary.add("Cookie")
+        return response
+
+    def is_admin(user):
+        return bool(user.admin_binding_login and user.admin_binding_login in app.extensions["admin_logins"])
+
+    def bind_admin(user):
+        configured_login = user.login.lower()
+        if user.admin_binding_login or configured_login not in app.extensions["admin_logins"]:
+            return
+        existing = db().scalar(select(User.id).where(User.admin_binding_login == configured_login))
+        if existing is None:
+            user.admin_binding_login = configured_login
+            append_audit(db(), user.id, "user", user.id, "admin_binding_created")
+
+    def current_user():
+        token = request.cookies.get("sandbox_session")
+        if not token:
+            return None
+        try:
+            claims = jwt.decode(
+                token,
+                app.config["JWT_SECRET"],
+                algorithms=["HS256"],
+                options={"require": ["exp", "sub", "csrf", "version"]},
+            )
+            user_id = int(claims["sub"])
+        except (jwt.InvalidTokenError, ValueError, TypeError):
+            return None
+        user = db().get(User, user_id)
+        if user is None or type(claims["version"]) is not int or claims["version"] != user.session_version:
+            return None
+        g.claims = claims
+        return user
+
+    def authenticated(admin=False):
+        def decorator(func):
+            @wraps(func)
+            def wrapped(*args, **kwargs):
+                user = current_user()
+                if user is None:
+                    return jsonify(error="authentication_required"), 401
+                if admin and not is_admin(user):
+                    return jsonify(error="admin_required"), 403
+                if request.method not in ("GET", "HEAD", "OPTIONS"):
+                    csrf = request.headers.get("X-CSRF-Token", "")
+                    expected = g.claims.get("csrf")
+                    if not isinstance(expected, str) or not hmac.compare_digest(csrf, expected):
+                        return jsonify(error="csrf_invalid"), 403
+                g.user = user
+                return func(*args, **kwargs)
+
+            return wrapped
+        return decorator
+
+    @app.errorhandler(ServiceError)
+    def handle_service_error(error):
+        if isinstance(error, NotFoundError):
+            return jsonify(error="not_found"), 404
+        if isinstance(error, ForbiddenError):
+            return jsonify(error="forbidden", message=str(error)), 403
+        if isinstance(error, ConflictError):
+            return jsonify(error="conflict", message=str(error)), 409
+        return jsonify(error="invalid_request", message=str(error)), 400
+
+    def page():
+        try:
+            limit = int(request.args.get("limit", 50))
+            offset = int(request.args.get("offset", 0))
+        except ValueError as exc:
+            raise ServiceError("Invalid pagination.") from exc
+        if limit < 1 or limit > 100 or offset < 0:
+            raise ServiceError("Pagination limit must be between 1 and 100 and offset cannot be negative.")
+        return limit, offset
+
+    def serialize_request(item):
+        return {
+            "id": item.id,
+            "owner": item.owner.login,
+            "purpose": item.purpose,
+            "sandbox_type": item.sandbox_type,
+            "status": item.status,
+            "environment_name": item.environment_name,
+            "delivery_status": item.delivery_status,
+            "delivery_message": item.delivery_message,
+            "decision_reason": item.decision_reason,
+            "resource_id": item.resource.id if item.resource else None,
+            "created_at": item.created_at.isoformat(),
+        }
+
+    def serialize_resource(item, admin=False):
+        authorization_valid = has_resource_authorization(item)
+        requires_reauthorization = not authorization_valid and item.provisioning_status == "completed"
+        result = {
+            "id": item.id,
+            "request_id": item.request_id,
+            "owner": item.owner.login,
+            "environment_name": item.environment_name,
+            "provisioning_status": "awaiting_reauthorization" if requires_reauthorization else item.provisioning_status,
+            "lifecycle_status": item.lifecycle_status,
+            "readiness_status": item.readiness_status if authorization_valid else "not_ready",
+            "operation_type": item.operation_type,
+            "operation_stage": item.operation_stage,
+            "operation_id": item.operation_id,
+            "device_auth_status": item.device_auth_status,
+            "pat_existing_sandbox": item.azure_sandbox_id is not None and item.device_auth_status == "pat_ready",
+            "pat_credential_reusable": item.device_auth_status == "pat_ready" and bool(item.pat_credential_name),
+            "identity_status": "not_verified" if item.device_auth_status != "legacy" else (
+                "verified" if authorization_valid else "not_verified"
+            ),
+            "can_resume": authorization_valid or (
+                item.failed_operation_type == "activate"
+                and item.device_auth_status in ("not_started", "failed", "expired", "cancelled")
+            ),
+            "can_activate": (
+                item.device_auth_status != "legacy"
+                and item.lifecycle_status != "deleted"
+                and (
+                    item.operation_type == "activate"
+                    or (
+                        item.operation_type is None
+                        and (
+                            (item.azure_sandbox_id is None and item.provisioning_status in (
+                                "awaiting_activation", "awaiting_delivery", "failed"
+                            ))
+                            or (
+                                item.azure_sandbox_id is not None
+                                and item.lifecycle_status == "running"
+                                and item.provisioning_status in ("failed", "awaiting_reauthorization")
+                                and item.failed_operation_type == "activate"
+                            )
+                        )
+                    )
+                )
+            ),
+            "can_refresh_status": (
+                item.azure_sandbox_id is not None
+                and item.operation_type is None
+                and item.provisioning_status != "needs_reconciliation"
+                and item.lifecycle_status != "deleted"
+            ),
+            "last_error_code": "copilot_authorization_required" if requires_reauthorization else item.last_error_code,
+            "user_error_message": (
+                "Copilot reauthorization is required." if requires_reauthorization else item.user_error_message
+            ),
+            "manual_readiness_by": item.manual_readiness_by,
+            "manual_readiness_at": item.manual_readiness_at.isoformat() if item.manual_readiness_at else None,
+            "created_at": item.created_at.isoformat(),
+        }
+        if admin:
+            result["azure_sandbox_id"] = item.azure_sandbox_id
+            result["diagnostic_details"] = item.diagnostic_details
+            result["failed_operation_type"] = item.failed_operation_type
+        return result
+
+    def visible_resource(resource_id):
+        item = db().get(SandboxResource, resource_id)
+        if item is None or (item.owner_user_id != g.user.id and not is_admin(g.user)):
+            raise NotFoundError("Resource not found.")
+        return item
+
+    def owned_resource(resource_id):
+        item = db().get(SandboxResource, resource_id)
+        if item is None or item.owner_user_id != g.user.id:
+            raise NotFoundError("Resource not found.")
+        return item
+
+    @app.get("/api/health")
+    def health():
+        try:
+            db().execute(text("SELECT 1"))
+            require_current_schema(app.extensions["db_engine"], attempts=1)
+        except (SQLAlchemyError, RuntimeError):
+            app.logger.warning("Database or schema health check failed")
+            return jsonify(status="unavailable", database="unavailable_or_schema_outdated"), 503
+        return jsonify(status="ok", database="ok")
+
+    @app.get("/api/auth/github")
+    def github_login():
+        if not app.config["GITHUB_CLIENT_ID"] or not app.config["GITHUB_CLIENT_SECRET"]:
+            return jsonify(error="github_oauth_not_configured"), 503
+        session.clear()
+        state = secrets.token_urlsafe(32)
+        session["oauth_state"] = state
+        session["oauth_started_at"] = int(time.time())
+        params = {
+            "client_id": app.config["GITHUB_CLIENT_ID"],
+            "redirect_uri": app.config["PUBLIC_BASE_URL"].rstrip("/") + "/api/auth/callback",
+            "scope": "read:user",
+            "state": state,
+        }
+        return redirect("https://github.com/login/oauth/authorize?" + urlencode(params))
+
+    @app.get("/api/auth/callback")
+    def github_callback():
+        expected = session.pop("oauth_state", None)
+        started_at = session.pop("oauth_started_at", None)
+        state = request.args.get("state", "")
+        code = request.args.get("code", "")
+        age = int(time.time()) - started_at if type(started_at) is int else -1
+        if (
+            not isinstance(expected, str)
+            or not hmac.compare_digest(expected, state)
+            or not code
+            or age < 0
+            or age > 600
+        ):
+            app.logger.warning(
+                "GitHub OAuth callback rejected: session_state_present=%s, state_matches=%s, code_present=%s, age_valid=%s",
+                isinstance(expected, str),
+                isinstance(expected, str) and hmac.compare_digest(expected, state),
+                bool(code),
+                0 <= age <= 600,
+            )
+            return jsonify(error="oauth_state_or_code_invalid"), 400
+        try:
+            response = requests.post(
+                "https://github.com/login/oauth/access_token",
+                data={
+                    "client_id": app.config["GITHUB_CLIENT_ID"],
+                    "client_secret": app.config["GITHUB_CLIENT_SECRET"],
+                    "code": code,
+                    "redirect_uri": app.config["PUBLIC_BASE_URL"].rstrip("/") + "/api/auth/callback",
+                },
+                headers={"Accept": "application/json"},
+                timeout=10,
+            )
+            response.raise_for_status()
+            token_response = response.json()
+            token = token_response.get("access_token") if isinstance(token_response, dict) else None
+            if not isinstance(token, str) or not token:
+                return jsonify(error="github_authorization_failed"), 401
+            profile_response = requests.get(
+                "https://api.github.com/user",
+                headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
+                timeout=10,
+            )
+            profile_response.raise_for_status()
+            profile = profile_response.json()
+        except (requests.RequestException, ValueError):
+            app.logger.warning("GitHub OAuth or profile request failed")
+            return jsonify(error="github_unavailable"), 502
+        if not isinstance(profile, dict):
+            return jsonify(error="github_profile_invalid"), 502
+        github_id, login = profile.get("id"), profile.get("login")
+        if type(github_id) is not int or github_id <= 0 or not isinstance(login, str) or not login or len(login) > 255:
+            return jsonify(error="github_profile_invalid"), 502
+        user = db().scalar(select(User).where(User.github_id == github_id))
+        if user is None:
+            user = User(github_id=github_id, login=login)
+            db().add(user)
+        else:
+            user.login = login
+        try:
+            db().flush()
+            bind_admin(user)
+            db().execute(update(User).where(User.id == user.id).values(session_version=User.session_version + 1))
+            db().commit()
+        except IntegrityError:
+            db().rollback()
+            app.logger.warning("GitHub identity or administrator binding conflicted")
+            return jsonify(error="identity_binding_conflict"), 409
+        db().refresh(user)
+        csrf = secrets.token_urlsafe(32)
+        now = datetime.now(timezone.utc)
+        signed = jwt.encode(
+            {
+                "sub": str(user.id), "csrf": csrf, "version": user.session_version,
+                "iat": now, "exp": now + timedelta(hours=8),
+            },
+            app.config["JWT_SECRET"],
+            algorithm="HS256",
+        )
+        session.clear()
+        result = redirect("/")
+        result.set_cookie(
+            "sandbox_session", signed, max_age=8 * 60 * 60, httponly=True,
+            secure=app.config["COOKIE_SECURE"], samesite="Lax", path="/",
+        )
+        return result
+
+    @app.get("/api/session")
+    @app.get("/api/v1/me")
+    @authenticated()
+    def whoami():
+        return jsonify(
+            login=g.user.login,
+            github_user_id=g.user.github_id,
+            is_admin=is_admin(g.user),
+            copilot_authorized=has_valid_authorization(g.user),
+            authorization_status="not_implemented",
+            approval_only=app.config["APPROVAL_ONLY"],
+            activation_available=app.config["ACTIVATION_AVAILABLE"],
+            pat_activation_available=app.config["PAT_ACTIVATION_AVAILABLE"] and not app.config["APPROVAL_ONLY"],
+            copilot_auth_status=g.user.copilot_auth_status,
+            csrf=g.claims["csrf"],
+        )
+
+    @app.post("/api/auth/logout")
+    @authenticated()
+    def logout():
+        db().execute(update(User).where(User.id == g.user.id).values(session_version=User.session_version + 1))
+        db().commit()
+        result = jsonify(ok=True)
+        result.delete_cookie("sandbox_session", path="/", secure=app.config["COOKIE_SECURE"], httponly=True, samesite="Lax")
+        session.clear()
+        return result
+
+    @app.get("/api/v1/me/copilot-authorization")
+    @authenticated()
+    def copilot_authorization():
+        return jsonify(
+            status=g.user.copilot_auth_status,
+            authorized=has_valid_authorization(g.user),
+            automatic_flow_available=False,
+            token_flow_available=False,
+        )
+
+    @app.post("/api/v1/me/copilot-authorization/flows")
+    @app.post("/api/v1/me/copilot-authorization/token")
+    @authenticated()
+    def unavailable_copilot_authorization():
+        return jsonify(
+            error="copilot_authorization_unavailable",
+            message="Copilot entitlement and host authorization cannot yet be verified; no token was stored.",
+        ), 503
+
+    @app.delete("/api/v1/me/copilot-authorization")
+    @authenticated()
+    def remove_copilot_authorization():
+        user = g.user
+        user.copilot_auth_status = "revoked"
+        user.copilot_subject_id = None
+        user.copilot_auth_type = None
+        user.copilot_token_ciphertext = None
+        user.copilot_token_key_version = None
+        user.copilot_token_expires_at = None
+        user.copilot_token_verified_at = None
+        resources = db().scalars(
+            select(SandboxResource).where(
+                SandboxResource.owner_user_id == user.id,
+                SandboxResource.lifecycle_status != "deleted",
+                SandboxResource.device_auth_status == "legacy",
+            ).with_for_update()
+        ).all()
+        for item in resources:
+            item.readiness_status = "not_ready"
+            item.manual_readiness_by = None
+            item.manual_readiness_at = None
+            if item.operation_type in ("create", "initialize"):
+                in_flight = bool(item.operation_stage and item.operation_stage.endswith("_in_flight"))
+                item.provisioning_status = "needs_reconciliation" if in_flight else "awaiting_reauthorization"
+                if in_flight:
+                    item.failed_operation_type = item.operation_type
+                    item.operation_stage = "reconciliation_required"
+                    item.last_error_code = "operation_outcome_unknown"
+                else:
+                    item.operation_stage = None
+                    item.operation_id = None
+                item.operation_type = None
+                item.lease_owner = None
+                item.lease_expires_at = None
+            elif item.provisioning_status != "needs_reconciliation":
+                item.provisioning_status = "awaiting_reauthorization"
+            item.user_error_message = (
+                "The operation outcome is unknown; an administrator must reconcile it."
+                if item.provisioning_status == "needs_reconciliation"
+                else "Copilot reauthorization is required."
+            )
+        append_audit(db(), user.id, "user", user.id, "copilot_authorization_removed")
+        db().commit()
+        return jsonify(
+            status="revoked",
+            message="Platform credentials were removed; credentials in existing snapshots may remain.",
+        )
+
+    @app.get("/api/requests")
+    @app.get("/api/v1/requests")
+    @authenticated()
+    def list_requests():
+        limit, offset = page()
+        items = db().scalars(
+            select(SandboxRequest)
+            .where(SandboxRequest.user_id == g.user.id)
+            .order_by(SandboxRequest.id.desc())
+            .limit(limit)
+            .offset(offset)
+        ).all()
+        return jsonify([serialize_request(item) for item in items])
+
+    @app.post("/api/requests")
+    @app.post("/api/v1/requests")
+    @authenticated()
+    def create_request():
+        data = request.get_json()
+        if not isinstance(data, dict) or not isinstance(data.get("purpose"), str):
+            return jsonify(error="invalid_request"), 400
+        item = submit_request(db(), g.user, data["purpose"])
+        return jsonify(serialize_request(item)), 201
+
+    @app.get("/api/v1/requests/<int:request_id>")
+    @authenticated()
+    def request_detail(request_id):
+        item = db().get(SandboxRequest, request_id)
+        if item is None or (item.user_id != g.user.id and not is_admin(g.user)):
+            raise NotFoundError("Request not found.")
+        return jsonify(serialize_request(item))
+
+    @app.post("/api/v1/requests/<int:request_id>/withdraw")
+    @authenticated()
+    def withdraw(request_id):
+        item = db().get(SandboxRequest, request_id)
+        if item is None or item.user_id != g.user.id:
+            raise NotFoundError("Request not found.")
+        return jsonify(serialize_request(withdraw_request(db(), g.user, request_id)))
+
+    @app.get("/api/admin/requests")
+    @app.get("/api/v1/admin/requests")
+    @authenticated(admin=True)
+    def admin_requests():
+        limit, offset = page()
+        items = db().scalars(select(SandboxRequest).order_by(SandboxRequest.id.desc()).limit(limit).offset(offset)).all()
+        return jsonify([serialize_request(item) for item in items])
+
+    @app.post("/api/admin/requests/<int:request_id>/decision")
+    @app.post("/api/v1/admin/requests/<int:request_id>/decision")
+    @authenticated(admin=True)
+    def decision(request_id):
+        data = request.get_json()
+        if not isinstance(data, dict) or not isinstance(data.get("decision"), str):
+            return jsonify(error="invalid_request"), 400
+        reason = data.get("reason", "")
+        name = data.get("environment_name")
+        if not isinstance(reason, str) or (name is not None and not isinstance(name, str)):
+            return jsonify(error="invalid_request"), 400
+        item = decide_request(db(), g.user, request_id, data["decision"], reason, name)
+        return jsonify(serialize_request(item))
+
+    @app.get("/api/v1/admin/requests/<int:request_id>/environment-name-suggestion")
+    @authenticated(admin=True)
+    def environment_name_suggestion(request_id):
+        item = db().get(SandboxRequest, request_id)
+        if item is None:
+            raise NotFoundError("Request not found.")
+        if item.status != "pending":
+            raise ConflictError("Only a pending request can be reviewed.")
+        return jsonify(environment_name=propose_environment_name(db(), item.owner.login))
+
+    @app.get("/api/admin/audit")
+    @app.get("/api/v1/admin/audit-events")
+    @authenticated(admin=True)
+    def audit_events():
+        limit, offset = page()
+        entries = db().scalars(select(AuditEntry).order_by(AuditEntry.id.desc()).limit(limit).offset(offset)).all()
+        return jsonify([
+            {
+                "id": entry.id, "request_id": entry.request_id,
+                "actor": entry.actor.login if entry.actor else "system", "action": entry.action,
+                "target_type": entry.target_type, "target_id": entry.target_id,
+                "reason": entry.reason, "created_at": entry.created_at.isoformat(),
+            }
+            for entry in entries
+        ])
+
+    @app.get("/api/v1/resources")
+    @authenticated()
+    def resources():
+        limit, offset = page()
+        items = db().scalars(
+            select(SandboxResource)
+            .where(SandboxResource.owner_user_id == g.user.id)
+            .order_by(SandboxResource.created_at.desc(), SandboxResource.id.desc())
+            .limit(limit)
+            .offset(offset)
+        ).all()
+        return jsonify([serialize_resource(item) for item in items])
+
+    @app.get("/api/v1/resources/<resource_id>")
+    @authenticated()
+    def resource_detail(resource_id):
+        return jsonify(serialize_resource(visible_resource(resource_id), admin=is_admin(g.user)))
+
+    @app.get("/api/v1/resources/<resource_id>/activation")
+    @authenticated()
+    def activation_status(resource_id):
+        item = owned_resource(resource_id)
+        if item.operation_stage == "pat_credential_in_flight":
+            db().execute(
+                update(SandboxResource)
+                .where(
+                    SandboxResource.id == item.id,
+                    SandboxResource.operation_stage == "pat_credential_in_flight",
+                    SandboxResource.operation_type.is_(None),
+                    SandboxResource.updated_at < datetime.now(timezone.utc) - timedelta(minutes=10),
+                )
+                .values(
+                    provisioning_status="needs_reconciliation",
+                    operation_stage="reconciliation_required",
+                    device_auth_status="unknown",
+                    last_error_code="operation_outcome_unknown",
+                    user_error_message="Credential outcome is unknown; an administrator must reconcile it.",
+                    updated_at=datetime.now(timezone.utc),
+                )
+                .execution_options(synchronize_session=False)
+            )
+            db().commit()
+            db().refresh(item)
+        resource_state = serialize_resource(item)
+        result = {
+            "device_auth_status": item.device_auth_status,
+            "pat_existing_sandbox": resource_state["pat_existing_sandbox"],
+            "pat_credential_reusable": resource_state["pat_credential_reusable"],
+            "identity_status": "not_verified",
+            "provisioning_status": item.provisioning_status,
+            "operation_type": item.operation_type,
+            "operation_stage": item.operation_stage,
+            "last_error_code": item.last_error_code,
+            "can_activate": resource_state["can_activate"],
+            "can_cancel": (
+                item.operation_type == "activate"
+                and item.operation_stage in ("queued", "device_start", "device_poll")
+                and item.device_auth_status not in ("pat_pending", "pat_ready")
+            ),
+        }
+        expires_at = item.device_code_expires_at
+        if expires_at is not None and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if item.device_auth_status == "awaiting_user" and expires_at is not None and expires_at > datetime.now(timezone.utc):
+            cipher = app.extensions["device_code_cipher"]
+            if cipher is None or not item.device_user_code_ciphertext or not item.operation_id:
+                return jsonify(error="device_code_unavailable"), 503
+            try:
+                user_code = cipher.decrypt(item.device_user_code_ciphertext, item.id, item.operation_id)
+            except DeviceCodeError:
+                app.logger.warning("The device code could not be decrypted for its activation")
+                return jsonify(error="device_code_unavailable"), 503
+            result.update(
+                user_code=user_code,
+                verification_uri="https://github.com/login/device",
+                expires_at=expires_at.isoformat(),
+            )
+        elif item.device_auth_status == "awaiting_user" and (
+            expires_at is None or expires_at <= datetime.now(timezone.utc)
+        ):
+            result["device_auth_status"] = "expired"
+            if item.device_user_code_ciphertext is not None:
+                db().execute(
+                    update(SandboxResource)
+                    .where(
+                        SandboxResource.id == item.id,
+                        SandboxResource.device_auth_status == "awaiting_user",
+                        or_(
+                            SandboxResource.device_code_expires_at.is_(None),
+                            SandboxResource.device_code_expires_at <= datetime.now(timezone.utc),
+                        ),
+                    )
+                    .values(device_user_code_ciphertext=None)
+                    .execution_options(synchronize_session=False)
+                )
+                db().commit()
+        return jsonify(result)
+
+    @app.post("/api/v1/resources/<resource_id>/activation")
+    @authenticated()
+    def activate_resource(resource_id):
+        resource = owned_resource(resource_id)
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or data.get("confirmed") is not True:
+            return jsonify(error="confirmation_required"), 400
+        if app.config["PAT_ACTIVATION_AVAILABLE"] and not app.config["APPROVAL_ONLY"]:
+            if resource.pat_credential_name and resource.device_auth_status == "pat_ready":
+                item = enqueue_activation(db(), g.user, resource_id)
+                return jsonify(serialize_resource(item)), 202
+            pat = data.get("pat")
+            if (
+                not isinstance(pat, str) or not pat.startswith("github_pat_")
+                or len(pat) <= len("github_pat_") or len(pat) > 4096
+                or any(c.isspace() for c in pat)
+            ):
+                return jsonify(error="invalid_pat"), 400
+            try:
+                azure = app.extensions.get("pat_azure_client") or create_client_from_env()
+            except (KeyError, ValueError):
+                return jsonify(error="azure_configuration_invalid"), 503
+            item = reserve_pat_activation(db(), g.user, resource_id)
+            operation_id = item.operation_id
+            credential_name = item.pat_credential_name
+            try:
+                azure.create_pat_credential(credential_name, pat)
+            except AmbiguousOperationError:
+                finish_pat_submission(db(), resource_id, operation_id, outcome="unknown")
+                return jsonify(error="credential_outcome_unknown"), 503
+            except AzureSandboxError:
+                finish_pat_submission(db(), resource_id, operation_id, outcome="failed")
+                return jsonify(error="pat_credential_failed"), 502
+            finish_pat_submission(db(), resource_id, operation_id, outcome="accepted")
+            db().expire_all()
+            return jsonify(serialize_resource(owned_resource(resource_id))), 202
+        if not app.config["ACTIVATION_AVAILABLE"] or app.extensions["device_code_cipher"] is None:
+            return jsonify(
+                error="activation_unavailable",
+                message="Azure delivery and the Sandbox device authorization integration are not yet available.",
+            ), 503
+        item = enqueue_activation(db(), g.user, resource_id)
+        return jsonify(serialize_resource(item)), 202
+
+    @app.post("/api/v1/resources/<resource_id>/activation/cancel")
+    @authenticated()
+    def cancel_resource_activation(resource_id):
+        owned_resource(resource_id)
+        item = cancel_activation(db(), g.user, resource_id)
+        return jsonify(serialize_resource(item)), 202
+
+    @app.post("/api/v1/resources/<resource_id>/stop")
+    @app.post("/api/v1/resources/<resource_id>/resume")
+    @authenticated()
+    def resource_operation(resource_id):
+        visible_resource(resource_id)
+        operation = request.path.rsplit("/", 1)[-1]
+        item = enqueue_resource_operation(db(), g.user, resource_id, operation)
+        return jsonify(serialize_resource(item)), 202
+
+    @app.post("/api/v1/resources/<resource_id>/readiness-confirmation")
+    @authenticated()
+    def resource_readiness(resource_id):
+        visible_resource(resource_id)
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or data.get("confirmed") is not True:
+            return jsonify(error="confirmation_required"), 400
+        reason = data.get("reason", "")
+        if not isinstance(reason, str):
+            return jsonify(error="invalid_request"), 400
+        item = confirm_readiness(db(), g.user, resource_id, reason, is_admin=is_admin(g.user))
+        return jsonify(serialize_resource(item, admin=is_admin(g.user)))
+
+    @app.post("/api/v1/resources/<resource_id>/refresh")
+    @authenticated()
+    def resource_refresh(resource_id):
+        visible_resource(resource_id)
+        item = refresh_resource_status(db(), g.user, resource_id, is_admin=is_admin(g.user))
+        return jsonify(serialize_resource(item, admin=is_admin(g.user))), 202
+
+    @app.get("/api/v1/admin/resources")
+    @authenticated(admin=True)
+    def admin_resources():
+        limit, offset = page()
+        items = db().scalars(
+            select(SandboxResource)
+            .order_by(SandboxResource.created_at.desc(), SandboxResource.id.desc())
+            .limit(limit)
+            .offset(offset)
+        ).all()
+        return jsonify([serialize_resource(item, admin=True) for item in items])
+
+    @app.post("/api/v1/admin/resources/<resource_id>/retry")
+    @authenticated(admin=True)
+    def admin_retry_resource(resource_id):
+        item = retry_resource(db(), g.user, resource_id)
+        return jsonify(serialize_resource(item, admin=True)), 202
+
+    @app.post("/api/v1/admin/resources/<resource_id>/reconcile-create")
+    @authenticated(admin=True)
+    def admin_reconcile_create(resource_id):
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or data.get("confirmed") is not True:
+            return jsonify(error="confirmation_required"), 400
+        candidate_id = data.get("azure_sandbox_id")
+        if not isinstance(candidate_id, str):
+            return jsonify(error="invalid_request"), 400
+        item = reconcile_created_resource(db(), g.user, resource_id, candidate_id.strip())
+        return jsonify(serialize_resource(item, admin=True)), 202
+
+    @app.delete("/api/v1/admin/resources/<resource_id>")
+    @authenticated(admin=True)
+    def admin_delete_resource(resource_id):
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or data.get("confirmed") is not True:
+            return jsonify(error="confirmation_required"), 400
+        item = delete_resource(db(), g.user, resource_id)
+        return jsonify(serialize_resource(item, admin=True)), 202 if item.operation_type else 200
+
+    return app

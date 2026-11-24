@@ -1,0 +1,5 @@
+services:
+  api:
+    environment:
+      APPROVAL_ONLY: "false"
+      PAT_ACTIVATION_AVAILABLE: "true"

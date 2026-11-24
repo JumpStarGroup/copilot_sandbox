@@ -1,0 +1,10 @@
+Flask>=3.0,<3.1
+SQLAlchemy>=2.0,<2.1
+alembic>=1.11,<2
+PyMySQL>=1.1,<2
+PyJWT>=2.8,<3
+requests>=2.31,<3
+azure-identity>=1.19,<2
+cryptography>=42,<51
+gunicorn>=22,<24; platform_system != "Windows"
+pytest>=8,<9

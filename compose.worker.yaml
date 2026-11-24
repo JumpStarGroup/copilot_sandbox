@@ -1,0 +1,35 @@
+services:
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "backend.worker"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      DEVICE_CODE_KEY: ${DEVICE_CODE_KEY:-}
+      AZURE_AUTH_MODE: ${AZURE_AUTH_MODE:-client_secret}
+      AZURE_TENANT_ID: ${AZURE_TENANT_ID:-}
+      AZURE_CLIENT_ID: ${AZURE_CLIENT_ID:-}
+      AZURE_CLIENT_SECRET: ${AZURE_CLIENT_SECRET:-}
+      AZURE_MANAGED_IDENTITY_CLIENT_ID: ${AZURE_MANAGED_IDENTITY_CLIENT_ID:-}
+      AZURE_REGION: ${AZURE_REGION:?AZURE_REGION is required}
+      AZURE_SUBSCRIPTION_ID: ${AZURE_SUBSCRIPTION_ID:?AZURE_SUBSCRIPTION_ID is required}
+      AZURE_RESOURCE_GROUP: ${AZURE_RESOURCE_GROUP:?AZURE_RESOURCE_GROUP is required}
+      AZURE_SANDBOX_GROUP: ${AZURE_SANDBOX_GROUP:?AZURE_SANDBOX_GROUP is required}
+      AZURE_SANDBOX_DISK_IMAGE: ${AZURE_SANDBOX_DISK_IMAGE:?AZURE_SANDBOX_DISK_IMAGE is required}
+      AZURE_SANDBOX_DISK_IMAGE_PUBLIC: ${AZURE_SANDBOX_DISK_IMAGE_PUBLIC:-true}
+      AZURE_SANDBOX_CPU: ${AZURE_SANDBOX_CPU:-}
+      AZURE_SANDBOX_MEMORY: ${AZURE_SANDBOX_MEMORY:-}
+      AZURE_SANDBOX_IDLE_SECONDS: ${AZURE_SANDBOX_IDLE_SECONDS:-1800}
+      AZURE_SANDBOX_API_VERSION: ${AZURE_SANDBOX_API_VERSION:-2026-09-01-preview}
+      AZURE_CREATE_DIAGNOSTIC_RESOURCE_ID: ${AZURE_CREATE_DIAGNOSTIC_RESOURCE_ID:-}
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "backend.worker", "--healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: unless-stopped

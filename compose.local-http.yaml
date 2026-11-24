@@ -1,0 +1,33 @@
+services:
+  mysql:
+    extends:
+      file: compose.shared.yaml
+      service: mysql
+
+  api:
+    extends:
+      file: compose.shared.yaml
+      service: api
+    environment:
+      PUBLIC_BASE_URL: http://127.0.0.1:8080
+      COOKIE_SECURE: "false"
+      APPROVAL_ONLY: "true"
+
+  web:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - type: bind
+        source: ./frontend/nginx.local-http.conf
+        target: /etc/nginx/conf.d/default.conf
+        read_only: true
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  mysql_data:
