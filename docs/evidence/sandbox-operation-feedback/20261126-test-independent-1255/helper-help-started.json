@@ -1,0 +1,9 @@
+{
+  "command": [
+    "python",
+    "C:/Users/junqianz/.copilot/skills/webapp-testing/scripts/with_server.py",
+    "--help"
+  ],
+  "cwd": "C:\\source\\copilot_sandbox",
+  "started": 1795669007.224061
+}

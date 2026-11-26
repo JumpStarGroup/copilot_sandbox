@@ -1,0 +1,8 @@
+{
+  "command": [
+    "python",
+    "tests/e2e/finalize_evidence.py"
+  ],
+  "cwd": "C:\\source\\copilot_sandbox",
+  "started": 1795669983.150298
+}

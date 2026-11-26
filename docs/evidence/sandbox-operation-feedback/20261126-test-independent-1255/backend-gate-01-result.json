@@ -1,0 +1,27 @@
+{
+  "command": [
+    "python",
+    "-m",
+    "pytest",
+    "-q",
+    "-rs",
+    "-p",
+    "no:cacheprovider",
+    "tests/test_api.py",
+    "tests/test_service.py",
+    "tests/test_resource_workflow.py",
+    "tests/test_worker.py",
+    "tests/test_device_flow.py",
+    "tests/test_host_process.py",
+    "tests/test_azure_sandboxes.py",
+    "tests/test_migrations.py",
+    "--basetemp",
+    "docs/evidence/sandbox-operation-feedback/20261126-test-independent-1255/backend-tmp",
+    "--junitxml",
+    "docs/evidence/sandbox-operation-feedback/20261126-test-independent-1255/backend-gate-01.xml"
+  ],
+  "cwd": "C:\\source\\copilot_sandbox",
+  "started": 1795669014.41394,
+  "ended": 1795669047.2761993,
+  "exit_code": 0
+}

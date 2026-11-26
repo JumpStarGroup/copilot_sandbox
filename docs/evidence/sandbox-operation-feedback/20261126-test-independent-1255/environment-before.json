@@ -1,0 +1,38 @@
+{
+  "port": 5189,
+  "bind_available": true,
+  "shared": {
+    "/": {
+      "http": 200,
+      "sha256": "4e7cc166c3cd907bd98c11b6c7fa2bf33aa367ce3b2f5a6048176aa5a2429599"
+    },
+    "/api/health": {
+      "http": 200,
+      "sha256": "7c21ecfa2b11e213d8cb08492d1075b190ff3f6828793bf0570f40613b28b301"
+    },
+    "/api/v1/admin/requests": {
+      "http": 401,
+      "sha256": "d5eaf4e1433cef1ee10c899e7a1521989910b6fc636f4cb4c98a8d026e1f30e4"
+    },
+    "/api/v1/admin/resources": {
+      "http": 401,
+      "sha256": "d5eaf4e1433cef1ee10c899e7a1521989910b6fc636f4cb4c98a8d026e1f30e4"
+    },
+    "/api/v1/admin/applicants": {
+      "http": 401,
+      "sha256": "d5eaf4e1433cef1ee10c899e7a1521989910b6fc636f4cb4c98a8d026e1f30e4"
+    },
+    "/assets/index-W8lFh8_4.js": {
+      "http": 200,
+      "sha256": "887641448180ad0944b51158358a5cae4ad7136909fef4d50f335fa0c83ca6ec"
+    },
+    "/assets/index-DPIWo9c2.css": {
+      "http": 200,
+      "sha256": "05f9e813a37782c00d3cce23182637c5a6d3eb6d98da39ae6610fb419ece9720"
+    }
+  },
+  "asset_paths": [
+    "/assets/index-W8lFh8_4.js",
+    "/assets/index-DPIWo9c2.css"
+  ]
+}

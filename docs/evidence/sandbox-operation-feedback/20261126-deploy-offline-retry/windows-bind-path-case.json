@@ -1,0 +1,22 @@
+{
+  "service": "web",
+  "before_mounts": [
+    {
+      "type": "bind",
+      "source": "c:\\source\\copilot_sandbox\\frontend\\nginx.local-http.conf",
+      "target": "/etc/nginx/conf.d/default.conf",
+      "read_only": true
+    }
+  ],
+  "after_mounts": [
+    {
+      "type": "bind",
+      "source": "C:\\source\\copilot_sandbox\\frontend\\nginx.local-http.conf",
+      "target": "/etc/nginx/conf.d/default.conf",
+      "read_only": true
+    }
+  ],
+  "same_windows_paths": true,
+  "all_other_runtime_fields_identical": true,
+  "initial_verification": "failed due to c: versus C: host bind source spelling"
+}

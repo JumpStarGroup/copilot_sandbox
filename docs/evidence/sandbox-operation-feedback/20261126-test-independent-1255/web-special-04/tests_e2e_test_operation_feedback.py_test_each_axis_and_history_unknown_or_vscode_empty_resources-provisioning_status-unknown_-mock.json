@@ -1,0 +1,48 @@
+{
+  "reads": [
+    {
+      "kind": "resources",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "created_only": [
+          "true"
+        ]
+      }
+    },
+    {
+      "kind": "applicants",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ]
+      }
+    },
+    {
+      "kind": "resources",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "created_only": [
+          "true"
+        ],
+        "provisioning_status": [
+          "unknown"
+        ]
+      }
+    }
+  ],
+  "writes": [],
+  "faults": {}
+}

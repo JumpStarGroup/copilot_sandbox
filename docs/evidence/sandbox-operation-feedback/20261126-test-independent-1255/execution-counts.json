@@ -1,0 +1,42 @@
+{
+  "backend-gate-01.xml": {
+    "cases": 267,
+    "failed": 0,
+    "skipped": 9
+  },
+  "web-feedback-01.xml": {
+    "cases": 1,
+    "failed": 1,
+    "skipped": 0
+  },
+  "web-feedback-02.xml": {
+    "cases": 1,
+    "failed": 1,
+    "skipped": 0
+  },
+  "web-feedback-03.xml": {
+    "cases": 1,
+    "failed": 1,
+    "skipped": 0
+  },
+  "web-special-01.xml": {
+    "cases": 1,
+    "failed": 1,
+    "skipped": 0
+  },
+  "web-special-02.xml": {
+    "cases": 3,
+    "failed": 1,
+    "skipped": 0
+  },
+  "web-special-03.xml": {
+    "cases": 5,
+    "failed": 1,
+    "skipped": 0
+  },
+  "web-special-04.xml": {
+    "cases": 51,
+    "failed": 0,
+    "skipped": 0
+  }
+}

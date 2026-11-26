@@ -1,0 +1,19 @@
+{
+  "command": [
+    "python",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "tests/e2e/test_feedback_boundaries.py",
+    "--maxfail=1",
+    "--tb=short",
+    "--junitxml",
+    "docs/evidence/sandbox-operation-feedback/20261126-test-independent-1255/web-feedback-03.xml"
+  ],
+  "cwd": "C:\\source\\copilot_sandbox",
+  "started": 1795669876.2336433,
+  "ended": 1795669895.4983368,
+  "exit_code": 1
+}

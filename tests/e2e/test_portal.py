@@ -1,7 +1,9 @@
 import os
 import re
 from datetime import datetime, timedelta, timezone
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
+
+from mock_query import resource, select
 
 import pytest
 
@@ -13,15 +15,6 @@ pytestmark = pytest.mark.skipif(not BASE_URL, reason="Set PORTAL_E2E_URL to run 
 
 
 @pytest.fixture
-def page():
-    with playwright.sync_playwright() as driver:
-        browser = driver.chromium.launch(headless=True)
-        page = browser.new_page()
-        yield page
-        browser.close()
-
-
-@pytest.fixture
 def portal(page):
     state = {
         "user": {
@@ -29,16 +22,20 @@ def portal(page):
             "copilot_authorized": False, "activation_available": False, "csrf": "test-csrf",
         },
         "requests": [
-            {"id": 1, "owner": "tester", "purpose": "Test", "status": "pending", "environment_name": None},
-            {"id": 2, "owner": "other", "purpose": "Review", "status": "pending", "environment_name": None},
+            {"id": 1, "owner": "tester", "owner_user_id": 1, "sandbox_type": "copilot", "purpose": "Test", "status": "pending", "environment_name": None},
+            {"id": 2, "owner": "other", "owner_user_id": 2, "sandbox_type": "copilot", "purpose": "Review", "status": "pending", "environment_name": None},
+            {"id": 3, "owner": "tester", "owner_user_id": 1, "sandbox_type": "copilot", "purpose": "Delivered", "status": "approved",
+             "resource_id": "resource-1", "sandbox_creation_status": "created", "delivery_status": "completed"},
         ],
-        "resources": [{
-            "id": "resource-1", "request_id": 1, "owner": "tester",
+        "resources": [resource(3, **{
+            "id": "resource-1", "request_id": 3, "owner": "tester",
             "environment_name": "tester-env-sandbox", "provisioning_status": "completed",
             "lifecycle_status": "running", "readiness_status": "manual_verification_required",
             "operation_type": None, "failed_operation_type": None, "can_refresh_status": True,
-        }],
+        })],
         "calls": [],
+        "reads": [],
+        "unknown": [],
         "activation": {
             "device_auth_status": "not_started", "identity_status": "not_verified",
             "provisioning_status": "awaiting_activation", "operation_type": None,
@@ -50,6 +47,9 @@ def portal(page):
         request = route.request
         path = urlsplit(request.url).path
         method = request.method
+        query = parse_qs(urlsplit(request.url).query)
+        if method == "GET":
+            state["reads"].append((path, query))
         if method != "GET":
             assert request.headers.get("x-csrf-token") == "test-csrf"
             state["calls"].append((method, path, request.post_data_json))
@@ -59,11 +59,32 @@ def portal(page):
             if method == "POST":
                 route.fulfill(status=201, json={"id": 3, "status": "pending"})
             else:
-                route.fulfill(json=state["requests"][:1])
+                route.fulfill(json=[row for row in state["requests"] if row["owner"] == "tester"],
+                              content_type="application/json")
         elif path == "/api/v1/admin/requests":
-            route.fulfill(json=state["requests"])
+            for row in state["requests"]:
+                related = next((r for r in state["resources"] if r["request_id"] == row["id"]), None)
+                if related:
+                    row.update(resource_id=related["id"], delivery_status=related["provisioning_status"],
+                               sandbox_creation_status="created" if (related.get("azure_sandbox_id") or "").strip() else "unknown")
+            rows, total = select(state["requests"], query, "requests")
+            route.fulfill(json=rows, content_type="application/json",
+                          headers={"X-Total-Count": str(total), "Cache-Control": "no-store"})
         elif path in ("/api/v1/resources", "/api/v1/admin/resources"):
-            route.fulfill(json=state["resources"])
+            if "/admin/" in path:
+                rows, total = select(state["resources"], query, "resources")
+                route.fulfill(json=rows, content_type="application/json",
+                              headers={"X-Total-Count": str(total), "Cache-Control": "no-store"})
+            else:
+                route.fulfill(json=state["resources"])
+        elif path == "/api/v1/admin/applicants":
+            route.fulfill(json=[{"id": 1, "login": "tester", "github_user_id": 1},
+                                {"id": 2, "login": "other", "github_user_id": 2}],
+                          headers={"X-Total-Count": "2", "Cache-Control": "no-store"})
+        elif method == "GET" and path.startswith("/api/v1/resources/") and not path.endswith("/activation"):
+            item = next((r for r in state["resources"] if path.endswith("/" + r["id"])), None)
+            assert item is not None, path
+            route.fulfill(json=item)
         elif path == "/api/v1/admin/audit-events":
             route.fulfill(json=[{
                 "id": 1, "actor": "tester", "action": "approve", "target_type": "request",
@@ -92,8 +113,16 @@ def portal(page):
                         expires_at=(datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
                     )
                 state["resources"][0].update(provisioning_status="initializing", operation_type="activate")
-                route.fulfill(json=state["activation"], status=202)
+                state["resources"][0].update(operation_stage=state["activation"]["operation_stage"],
+                                             operation_id="activation-operation",
+                                             device_auth_status=state["activation"]["device_auth_status"])
+                route.fulfill(json=state["resources"][0], status=202)
             else:
+                if state["activation"]["provisioning_status"] == "completed":
+                    state["resources"][0].update(
+                        provisioning_status="completed", device_auth_status=state["activation"]["device_auth_status"],
+                        operation_type=None, operation_stage=None, lifecycle_status="running",
+                        readiness_status="manual_verification_required")
                 route.fulfill(json=state["activation"])
         elif path.endswith("/withdraw"):
             state["requests"][0]["status"] = "withdrawn"
@@ -101,7 +130,10 @@ def portal(page):
         elif path.endswith("/environment-name-suggestion"):
             route.fulfill(json={"environment_name": "other_SandBox_Env"})
         elif path.endswith("/decision"):
-            state["requests"][1].update(status="approved", delivery_status="queued")
+            state["requests"][1].update(status="approved", delivery_status="awaiting_activation",
+                                        resource_id="resource-2", sandbox_creation_status="not_created")
+            state["resources"].append(resource(2, id="resource-2", owner="other", owner_user_id=2,
+                                               azure_sandbox_id=None, provisioning_status="awaiting_activation"))
             route.fulfill(json=state["requests"][1])
         elif path.endswith("/readiness-confirmation"):
             state["resources"][0]["readiness_status"] = "ready"
@@ -113,7 +145,8 @@ def portal(page):
             state["resources"][0].update(lifecycle_status="running", readiness_status="manual_verification_required")
             route.fulfill(json=state["resources"][0], status=202)
         elif path.endswith("/refresh"):
-            state["resources"][0].update(lifecycle_status="stopped", readiness_status="not_checked")
+            state["resources"][0].update(lifecycle_status="stopped", readiness_status="not_checked",
+                                         operation_id="refresh-operation", operation_type=None, operation_stage=None)
             route.fulfill(json=state["resources"][0], status=202)
         elif path.endswith("/reconcile-create"):
             state["resources"][0]["operation_type"] = "reconcile_create"
@@ -122,12 +155,14 @@ def portal(page):
             state["resources"][0].update(lifecycle_status="deleted", readiness_status="not_ready")
             route.fulfill(json=state["resources"][0], status=202)
         else:
+            state["unknown"].append((method, path))
             route.fulfill(status=404, json={"error": "not_found"})
 
     page.route("**/api/**", handle)
     page.goto(BASE_URL)
     page.wait_for_load_state("networkidle")
-    return state
+    yield state
+    assert not state["unknown"], state["unknown"]
 
 
 def test_request_without_prior_authorization_withdrawal_and_admin_review(page, portal):
@@ -141,7 +176,9 @@ def test_request_without_prior_authorization_withdrawal_and_admin_review(page, p
     expect(page.get_by_label("环境名称")).to_have_value("other_SandBox_Env")
     page.get_by_label("环境名称").fill("Edited_SandBox_Env")
     page.get_by_role("button", name=re.compile(r"^确\s*认$")).click()
-    expect(page.get_by_text("已批准", exact=True)).to_be_visible()
+    expect(page.locator("tr[data-row-key='2']")).to_have_count(0)
+    page.locator(".sidebar").get_by_role("button", name="全部申请").click()
+    expect(page.locator("tr[data-row-key='2']").get_by_text("已批准", exact=True)).to_be_visible()
     assert any(path.endswith("/withdraw") for _, path, _ in portal["calls"])
     assert any(path.endswith("/decision") and body["decision"] == "approve" and
                body["environment_name"] == "Edited_SandBox_Env" for _, path, body in portal["calls"])
@@ -305,7 +342,7 @@ def test_resource_connection_lifecycle_and_delete_confirmation(page, portal):
     expect(page.get_by_text("可能被永久删除", exact=False)).to_be_visible()
     assert not any(method == "DELETE" for method, _, _ in portal["calls"])
     page.get_by_role("button", name=re.compile(r"^删\s*除$")).last.click()
-    expect(page.get_by_text("已删除", exact=True)).to_be_visible()
+    expect(page.get_by_text("已删除（历史记录）", exact=True)).to_be_visible()
     assert any(method == "DELETE" and body["confirmed"] is True for method, _, body in portal["calls"])
 
 
@@ -324,7 +361,8 @@ def test_admin_reconciliation_requires_evidence_confirmation(page, portal):
         provisioning_status="needs_reconciliation", lifecycle_status="unknown", readiness_status="not_ready",
         failed_operation_type="create", operation_id="original-create", azure_sandbox_id=None,
     )
-    page.get_by_role("button", name="全部 Sandbox").click()
+    page.locator(".sidebar").get_by_role("button", name="全部申请").click()
+    page.locator("tr[data-row-key='3']").get_by_role("button", name="资源详情").click()
     page.get_by_role("button", name="核对创建结果").click()
     expect(page.get_by_text("标签仅用于关联", exact=False)).to_be_visible()
     page.get_by_label("现有 Azure Sandbox ID").fill("candidate-sandbox")

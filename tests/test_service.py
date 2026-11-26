@@ -1,8 +1,10 @@
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from backend.models import AuditEntry, Base, SandboxRequest, User
+from backend.models import AuditEntry, Base, SandboxRequest, SandboxResource, User
 from backend.service import (
     ConflictError,
     ForbiddenError,
@@ -11,6 +13,10 @@ from backend.service import (
     default_environment_name,
     propose_environment_name,
     submit_request,
+    admin_resource_projection,
+    has_resource_authorization,
+    resource_authorization_is_valid,
+    sandbox_creation_status,
 )
 
 
@@ -125,3 +131,56 @@ def test_authorization_expired_after_submission_is_not_marked_ready(db, users):
     assert request.status == "approved"
     assert request.delivery_status == "awaiting_activation"
     assert request.resource.device_auth_status == "not_started"
+
+
+@pytest.mark.parametrize("device,expiry,subject,expected", [
+    ("legacy", -1, 100, False), ("legacy", 0, 100, False), ("legacy", 1, 100, True),
+    ("legacy", None, 100, True), ("legacy", 1, 999, False),
+    ("authorized", -1, 999, True), ("pat_ready", -1, 999, True),
+    ("failed", 1, 100, False),
+])
+def test_admin_projection_uses_same_authorization_time_without_writes(db, users, device, expiry, subject, expected, monkeypatch):
+    owner, _ = users
+    now = datetime(2026, 11, 26, 4, 0, tzinfo=timezone.utc)
+    owner.copilot_subject_id = subject
+    owner.copilot_token_expires_at = None if expiry is None else now + timedelta(seconds=expiry)
+    application = submit_request(db, owner, "query projection")
+    resource = SandboxResource(
+        request_id=application.id, owner_user_id=owner.id, environment_name="projection_env",
+        device_auth_status=device, provisioning_status="completed", readiness_status="ready", lifecycle_status="running",
+    )
+    db.add(resource)
+    db.commit()
+    before = (resource.provisioning_status, resource.readiness_status, resource.operation_type, resource.updated_at)
+    monkeypatch.setattr("backend.service.utcnow", lambda: pytest.fail("Query must use its captured time"))
+    assert has_resource_authorization(resource, now) is expected
+    assert db.scalar(select(resource_authorization_is_valid(now)).where(SandboxResource.id == resource.id)) is expected
+    projection = admin_resource_projection(now)
+    row = db.execute(select(*projection.values()).select_from(SandboxResource).outerjoin(
+        SandboxRequest, SandboxRequest.id == SandboxResource.request_id
+    ).where(SandboxResource.id == resource.id)).one()
+    assert tuple(row) == (
+        "completed" if expected else "awaiting_reauthorization", "running",
+        "ready" if expected else "not_ready", "copilot",
+    )
+    assert not db.dirty
+    assert before == (resource.provisioning_status, resource.readiness_status, resource.operation_type, resource.updated_at)
+
+
+@pytest.mark.parametrize("values,expected", [
+    ({}, "not_created"),
+    ({"azure_sandbox_id": "   ", "reconciliation_candidate_id": "candidate"}, "not_created"),
+    ({"provisioning_status": "needs_reconciliation", "failed_operation_type": "create"}, "unknown"),
+    ({"operation_type": "reconcile_create"}, "unknown"),
+    ({"operation_type": "create"}, "creating"),
+    ({"operation_type": "activate", "operation_stage": "queued"}, "creating"),
+    ({"operation_type": "activate", "operation_stage": "create_in_flight"}, "creating"),
+    ({"provisioning_status": "needs_reconciliation", "failed_operation_type": "activate",
+      "operation_stage": "pat_credential_in_flight"}, "not_created"),
+    ({"azure_sandbox_id": "azure-id", "provisioning_status": "failed", "failed_operation_type": "initialize"}, "created"),
+    ({"azure_sandbox_id": "azure-id", "lifecycle_status": "deleted"}, "deleted"),
+])
+def test_admin_creation_hint_does_not_confuse_credentials_or_candidate_with_creation(values, expected):
+    resource = SandboxResource(**values)
+    assert sandbox_creation_status(resource) == expected
+    assert sandbox_creation_status(None) == "not_applicable"

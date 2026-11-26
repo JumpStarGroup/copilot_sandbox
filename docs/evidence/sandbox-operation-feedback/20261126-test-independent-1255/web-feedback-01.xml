@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="9.788" timestamp="2026-11-26T13:10:03.923357" hostname="JunQian-Laptop"><testcase classname="tests.e2e.test_feedback_boundaries" name="test_pat_submission_clear_close_navigate_reopen_tracks_without_replay" time="8.584"><failure message="AssertionError: Locator expected to be visible&#10;Actual value: None&#10;Error: strict mode violation: get_by_text(&quot;正在检查 PAT 凭据状态。&quot;, exact=True) resolved to 2 elements:&#10;    1) &lt;div class=&quot;ant-space-item&quot;&gt;正在检查 PAT 凭据状态。&lt;/div&gt; aka locator(&quot;#root&quot;).get_by_text(&quot;正在检查 PAT 凭据状态。&quot;)&#10;    2) &lt;div class=&quot;ant-space-item&quot;&gt;正在检查 PAT 凭据状态。&lt;/div&gt; aka get_by_label(&quot;激活 Copilot Sandbox&quot;).get_by_text(&quot;正在检查 PAT 凭据状态。&quot;)&#10; &#10;Call log:&#10;  - Expect &quot;to_be_visible&quot; with timeout 5000ms&#10;  - waiting for get_by_text(&quot;正在检查 PAT 凭据状态。&quot;, exact=True)">tests\e2e\test_feedback_boundaries.py:20: in test_pat_submission_clear_close_navigate_reopen_tracks_without_replay
+    expect(page.get_by_text("正在检查 PAT 凭据状态。", exact=True)).to_be_visible()
+E   AssertionError: Locator expected to be visible
+E   Actual value: None
+E   Error: strict mode violation: get_by_text("正在检查 PAT 凭据状态。", exact=True) resolved to 2 elements:
+E       1) &lt;div class="ant-space-item"&gt;正在检查 PAT 凭据状态。&lt;/div&gt; aka locator("#root").get_by_text("正在检查 PAT 凭据状态。")
+E       2) &lt;div class="ant-space-item"&gt;正在检查 PAT 凭据状态。&lt;/div&gt; aka get_by_label("激活 Copilot Sandbox").get_by_text("正在检查 PAT 凭据状态。")
+E    
+E   Call log:
+E     - Expect "to_be_visible" with timeout 5000ms
+E     - waiting for get_by_text("正在检查 PAT 凭据状态。", exact=True)</failure></testcase></testsuite></testsuites>

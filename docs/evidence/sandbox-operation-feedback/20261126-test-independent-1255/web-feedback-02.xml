@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="18.921" timestamp="2026-11-26T13:10:38.643397" hostname="JunQian-Laptop"><testcase classname="tests.e2e.test_feedback_boundaries" name="test_pat_submission_clear_close_navigate_reopen_tracks_without_replay" time="17.810"><failure message="AssertionError: Locator expected to have Value ''&#10;Actual value: - banner:&#10;  - text: S / SANDBOX CONTROL DEVELOPER ENVIRONMENTS 概念验证 · 受控测试&#10;  - button &quot;global EN&quot;:&#10;    - img &quot;global&quot;&#10;    - text: EN&#10;  - button &quot;logout 退出登录&quot;:&#10;    - img &quot;logout&quot;&#10;    - text: 退出登录&#10;- main:&#10;  - complementary:&#10;    - text: CONTROL / 01&#10;    - button &quot;01 我的申请&quot;&#10;    - button &quot;02 我的 Sandbox&quot;&#10;    - text: ADMIN / 02&#10;    - button &quot;03 审批队列&quot;&#10;    - button &quot;04 全部申请&quot;&#10;    - button &quot;05 全部 Sandbox&quot;&#10;    - button &quot;06 审计记录&quot;&#10;    - text: T&#10;    - strong: tester&#10;    - text: 管理员&#10;  - text: 工作区概览&#10;  - heading &quot;欢迎回来, tester&quot; [level=2]:&#10;    - text: 欢迎回来,&#10;    - emphasis: tester&#10;  - paragraph: 在这里查看环境申请和交付进度。&#10;  - text: / 01&#10;  - alert:&#10;    - img &quot;exclamation-circle&quot;&#10;    - text: PAT 激活已开放测试。预设模板的生命周期由 Azure 决定，此前实例为 5 分钟空闲暂停；账号身份和客户端连接仍需单独验证。 创建、保留或恢复 Azure 资源可能产生费用。&#10;  - text: 02 / RESOURCES&#10;  - heading &quot;我的 Sandbox&quot; [level=3]&#10;  - paragraph: 交付状态、Azure 生命周期和客户端实际连接状态分别展示。&#10;  - alert:&#10;    - img &quot;info-circle&quot;&#10;    - text: 状态说明&#10;    - list:&#10;      - listitem: 交付状态表示 Sandbox 创建和 host 初始化进度，不代表客户端已连接。&#10;      - listitem: 运行状态是 Azure 最近报告的状态，不是实时连接检测。&#10;      - listitem: 连接状态需单独人工确认，不能从交付或运行状态推断。&#10;  - table:&#10;    - rowgroup:&#10;      - row &quot;环境名称 交付状态 运行状态 连接状态 当前操作 操作&quot;:&#10;        - columnheader&#10;        - columnheader &quot;环境名称&quot;&#10;        - columnheader &quot;交付状态&quot;&#10;        - columnheader &quot;运行状态&quot;&#10;        - columnheader &quot;连接状态&quot;&#10;        - columnheader &quot;当前操作&quot;&#10;        - columnheader &quot;操作&quot;&#10;    - rowgroup:&#10;      - row &quot;Expand row tester-env-sandbox 初始化中 未知 未就绪 查看激活进度&quot;:&#10;        - cell &quot;Expand row&quot;:&#10;          - button &quot;Expand row&quot;&#10;        - cell &quot;tester-env-sandbox&quot;&#10;        - cell &quot;初始化中&quot;&#10;        - cell &quot;未知&quot;&#10;        - cell &quot;未就绪&quot;&#10;        - cell:&#10;          - status: 正在检查 PAT 凭据状态。&#10;        - cell &quot;查看激活进度&quot;:&#10;          - button &quot;查看激活进度&quot; [disabled]&#10;  - button &quot;上一页&quot; [disabled]&#10;  - text: 第 1 页&#10;  - button &quot;下一页&quot; [disabled]&#10;- contentinfo: SANDBOX CONTROL GITHUB × AZURE / POC&#10;- dialog &quot;激活 Copilot Sandbox&quot;:&#10;  - button &quot;Close&quot;:&#10;    - img &quot;close&quot;&#10;  - text: 激活 Copilot Sandbox 01 / COPILOT PAT&#10;  - strong: tester-env-sandbox&#10;  - alert:&#10;    - img &quot;exclamation-circle&quot;&#10;    - text: 请全程使用同一个 GitHub 账号 请使用属于 tester 的 PAT，并在客户端使用同一 GitHub 账号。&#10;  - paragraph: PAT 将提交给 Azure，用于此 Sandbox；平台尚未验证 GitHub 账号是否匹配。&#10;  - strong: 激活进度&#10;  - status: 正在检查 PAT 凭据状态。&#10;  - text: PAT 凭据状态&#10;  - strong: 正在配置 PAT 凭据&#10;Error: element(s) not found &#10;Call log:&#10;  - Expect &quot;to_have_value&quot; with timeout 5000ms&#10;  - waiting for get_by_label(&quot;具有 Copilot 权限的细粒度 GitHub PAT&quot;)">tests\e2e\test_feedback_boundaries.py:21: in test_pat_submission_clear_close_navigate_reopen_tracks_without_replay
+    expect(pat).to_have_value("")
+E   AssertionError: Locator expected to have Value ''
+E   Actual value: - banner:
+E     - text: S / SANDBOX CONTROL DEVELOPER ENVIRONMENTS 概念验证 · 受控测试
+E     - button "global EN":
+E       - img "global"
+E       - text: EN
+E     - button "logout 退出登录":
+E       - img "logout"
+E       - text: 退出登录
+E   - main:
+E     - complementary:
+E       - text: CONTROL / 01
+E       - button "01 我的申请"
+E       - button "02 我的 Sandbox"
+E       - text: ADMIN / 02
+E       - button "03 审批队列"
+E       - button "04 全部申请"
+E       - button "05 全部 Sandbox"
+E       - button "06 审计记录"
+E       - text: T
+E       - strong: tester
+E       - text: 管理员
+E     - text: 工作区概览
+E     - heading "欢迎回来, tester" [level=2]:
+E       - text: 欢迎回来,
+E       - emphasis: tester
+E     - paragraph: 在这里查看环境申请和交付进度。
+E     - text: / 01
+E     - alert:
+E       - img "exclamation-circle"
+E       - text: PAT 激活已开放测试。预设模板的生命周期由 Azure 决定，此前实例为 5 分钟空闲暂停；账号身份和客户端连接仍需单独验证。 创建、保留或恢复 Azure 资源可能产生费用。
+E     - text: 02 / RESOURCES
+E     - heading "我的 Sandbox" [level=3]
+E     - paragraph: 交付状态、Azure 生命周期和客户端实际连接状态分别展示。
+E     - alert:
+E       - img "info-circle"
+E       - text: 状态说明
+E       - list:
+E         - listitem: 交付状态表示 Sandbox 创建和 host 初始化进度，不代表客户端已连接。
+E         - listitem: 运行状态是 Azure 最近报告的状态，不是实时连接检测。
+E         - listitem: 连接状态需单独人工确认，不能从交付或运行状态推断。
+E     - table:
+E       - rowgroup:
+E         - row "环境名称 交付状态 运行状态 连接状态 当前操作 操作":
+E           - columnheader
+E           - columnheader "环境名称"
+E           - columnheader "交付状态"
+E           - columnheader "运行状态"
+E           - columnheader "连接状态"
+E           - columnheader "当前操作"
+E           - columnheader "操作"
+E       - rowgroup:
+E         - row "Expand row tester-env-sandbox 初始化中 未知 未就绪 查看激活进度":
+E           - cell "Expand row":
+E             - button "Expand row"
+E           - cell "tester-env-sandbox"
+E           - cell "初始化中"
+E           - cell "未知"
+E           - cell "未就绪"
+E           - cell:
+E             - status: 正在检查 PAT 凭据状态。
+E           - cell "查看激活进度":
+E             - button "查看激活进度" [disabled]
+E     - button "上一页" [disabled]
+E     - text: 第 1 页
+E     - button "下一页" [disabled]
+E   - contentinfo: SANDBOX CONTROL GITHUB × AZURE / POC
+E   - dialog "激活 Copilot Sandbox":
+E     - button "Close":
+E       - img "close"
+E     - text: 激活 Copilot Sandbox 01 / COPILOT PAT
+E     - strong: tester-env-sandbox
+E     - alert:
+E       - img "exclamation-circle"
+E       - text: 请全程使用同一个 GitHub 账号 请使用属于 tester 的 PAT，并在客户端使用同一 GitHub 账号。
+E     - paragraph: PAT 将提交给 Azure，用于此 Sandbox；平台尚未验证 GitHub 账号是否匹配。
+E     - strong: 激活进度
+E     - status: 正在检查 PAT 凭据状态。
+E     - text: PAT 凭据状态
+E     - strong: 正在配置 PAT 凭据
+E   Error: element(s) not found 
+E   Call log:
+E     - Expect "to_have_value" with timeout 5000ms
+E     - waiting for get_by_label("具有 Copilot 权限的细粒度 GitHub PAT")</failure></testcase></testsuite></testsuites>

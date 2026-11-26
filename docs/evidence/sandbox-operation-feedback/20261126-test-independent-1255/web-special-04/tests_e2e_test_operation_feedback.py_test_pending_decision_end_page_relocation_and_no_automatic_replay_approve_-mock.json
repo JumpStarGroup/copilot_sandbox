@@ -1,0 +1,93 @@
+{
+  "reads": [
+    {
+      "kind": "requests",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "status": [
+          "pending"
+        ]
+      }
+    },
+    {
+      "kind": "applicants",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ]
+      }
+    },
+    {
+      "kind": "requests",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "20"
+        ],
+        "status": [
+          "pending"
+        ]
+      }
+    },
+    {
+      "kind": "requests",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "20"
+        ],
+        "status": [
+          "pending"
+        ]
+      }
+    },
+    {
+      "kind": "requests",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "status": [
+          "pending"
+        ]
+      }
+    },
+    {
+      "kind": "requests",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ]
+      }
+    }
+  ],
+  "writes": [
+    {
+      "id": 1,
+      "body": {
+        "decision": "approve",
+        "reason": "",
+        "environment_name": "Synthetic_SandBox_Env"
+      }
+    }
+  ],
+  "faults": {}
+}

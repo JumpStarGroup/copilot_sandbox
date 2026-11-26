@@ -1,0 +1,36 @@
+{
+  "status": "BLOCKED_BEFORE_DEPLOYMENT",
+  "build_exit_code": 1,
+  "reason": "API pip download TLS SSLV3_ALERT_HANDSHAKE_FAILURE at files.pythonhosted.org",
+  "deployment_executed": false,
+  "rollback_executed": false,
+  "before_after_differences": [],
+  "all_running_containers_unchanged": true,
+  "image_references": {
+    "api": {
+      "reference": "copilot_sandbox-api",
+      "local_tag_image_id": "sha256:7d98d2b38b8b1ef6a0ae39043986d646e95dbc498c2aa63472c171e1b2d68907",
+      "running_image_id": "sha256:7d98d2b38b8b1ef6a0ae39043986d646e95dbc498c2aa63472c171e1b2d68907"
+    },
+    "web": {
+      "reference": "copilot_sandbox-web",
+      "local_tag_image_id": "sha256:e8baee36e4581fedc2d5d8403a9154122f9476d4f6f3526f6c4eb96b3d4edc7c",
+      "running_image_id": "sha256:c4736105e29d56b843102ecb91ce931a598fd8589ed2d06e7638994401d303af"
+    }
+  },
+  "existing_service_http": {
+    "/api/health": {
+      "http_status": 200,
+      "body_sha256": "7c21ecfa2b11e213d8cb08492d1075b190ff3f6828793bf0570f40613b28b301"
+    },
+    "/": {
+      "http_status": 200,
+      "body_sha256": "4e7cc166c3cd907bd98c11b6c7fa2bf33aa367ce3b2f5a6048176aa5a2429599"
+    }
+  },
+  "new_candidate_health_version_assets_auth_checks": "NOT_EXECUTED: API build failed; no replacement",
+  "configuration_unchanged": true,
+  "worker_mysql_unchanged": true,
+  "git_status": " D .github/.agents/SDLCRole_Architect.agent.md\n D .github/.agents/SDLCRole_Dev.agent.md\n D .github/.agents/SDLCRole_PM.agent.md\n D .github/.agents/SDLCRole_Test.agent.md\n D .github/.agents/pilotRole_Developer.agent.md\n D .github/.agents/pilotRole_Development_Readiness_Reviewer.agent.md\n D .github/.agents/pilotRole_Product_Manager.agent.md\n D .github/.agents/pilotRole_QA_Engineer.agent.md\n D .github/.agents/pilotRole_Release_Manager.agent.md\n D .github/.agents/pilotRole_Requirement_Reviewer.agent.md\n D .github/.agents/pilotRole_System_Architect.agent.md\n D .github/.agents/pilotRole_Tech_Lead_Planner.agent.md\n M README.md\n M backend/app.py\n M backend/service.py\n M frontend/src/i18n.js\n M frontend/src/main.jsx\n M frontend/src/style.css\n M tests/test_api.py\n M tests/test_service.py\n?? .github/agents/\n?? .github/copilot-instructions.md\n?? docs/PROJECT-WORKFLOW-ROLES-DEV-TEST.md\n?? docs/copilot-environment-guide.md\n?? docs/design/\n?? docs/development/\n?? docs/evidence/\n?? docs/requirements/\n?? scripts/\n",
+  "next_decision": "User to resolve Docker build package-download TLS access, then authorize another bounded retry"
+}

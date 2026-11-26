@@ -1,0 +1,187 @@
+{
+  "reads": [
+    {
+      "kind": "resources",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "created_only": [
+          "true"
+        ]
+      }
+    },
+    {
+      "kind": "applicants",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ]
+      }
+    },
+    {
+      "kind": "applicants",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "q": [
+          "tArGeT"
+        ]
+      }
+    },
+    {
+      "kind": "resources",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "created_only": [
+          "true"
+        ],
+        "owner_user_id": [
+          "101"
+        ]
+      }
+    },
+    {
+      "kind": "resources",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "created_only": [
+          "true"
+        ],
+        "owner_user_id": [
+          "101"
+        ],
+        "provisioning_status": [
+          "failed"
+        ]
+      }
+    },
+    {
+      "kind": "resources",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "created_only": [
+          "true"
+        ],
+        "owner_user_id": [
+          "101"
+        ],
+        "provisioning_status": [
+          "failed",
+          "completed"
+        ]
+      }
+    },
+    {
+      "kind": "resources",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "created_only": [
+          "true"
+        ],
+        "owner_user_id": [
+          "101"
+        ],
+        "provisioning_status": [
+          "failed",
+          "completed"
+        ],
+        "sandbox_type": [
+          "copilot"
+        ]
+      }
+    },
+    {
+      "kind": "resources",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "created_only": [
+          "true"
+        ],
+        "provisioning_status": [
+          "failed",
+          "completed"
+        ],
+        "sandbox_type": [
+          "copilot"
+        ]
+      }
+    },
+    {
+      "kind": "applicants",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ]
+      }
+    },
+    {
+      "kind": "resources",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "created_only": [
+          "true"
+        ]
+      }
+    },
+    {
+      "kind": "applicants",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "q": [
+          "_%"
+        ]
+      }
+    }
+  ],
+  "writes": [],
+  "faults": {}
+}

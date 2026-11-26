@@ -1,0 +1,41 @@
+{
+  "captured_at": "2026-11-26T03:48:31.844015+00:00",
+  "cwd": "C:\\source\\copilot_sandbox",
+  "head": "385e913ba70bf16663c749b076d9646e11277317",
+  "branch": "chore/agent-workflow-governance",
+  "status": " D .github/.agents/SDLCRole_Architect.agent.md\n D .github/.agents/SDLCRole_Dev.agent.md\n D .github/.agents/SDLCRole_PM.agent.md\n D .github/.agents/SDLCRole_Test.agent.md\n D .github/.agents/pilotRole_Developer.agent.md\n D .github/.agents/pilotRole_Development_Readiness_Reviewer.agent.md\n D .github/.agents/pilotRole_Product_Manager.agent.md\n D .github/.agents/pilotRole_QA_Engineer.agent.md\n D .github/.agents/pilotRole_Release_Manager.agent.md\n D .github/.agents/pilotRole_Requirement_Reviewer.agent.md\n D .github/.agents/pilotRole_System_Architect.agent.md\n D .github/.agents/pilotRole_Tech_Lead_Planner.agent.md\n M README.md\n M backend/app.py\n M backend/service.py\n M frontend/src/i18n.js\n M frontend/src/main.jsx\n M frontend/src/style.css\n M tests/test_api.py\n M tests/test_service.py\n?? .github/agents/\n?? .github/copilot-instructions.md\n?? docs/PROJECT-WORKFLOW-ROLES-DEV-TEST.md\n?? docs/copilot-environment-guide.md\n?? docs/design/\n?? docs/development/\n?? docs/evidence/\n?? docs/requirements/\n?? scripts/\n",
+  "owned_blobs": {
+    "README.md": "24b691ca7dede5e22ddbb3a873fd64fd88033ccd",
+    "backend/app.py": "8cfce89b4a6935fdbc9d638a18b774a3bb1b3c4c",
+    "backend/service.py": "15fb9ebee2eb486a7a98cd81e0f90701c4c38b54",
+    "frontend/src/main.jsx": "8ea810c96fc45346e688e25625402ff075bb5c3e",
+    "frontend/src/i18n.js": "8a67229204d731aecfd119f21f8b2bf68128f095",
+    "frontend/src/style.css": "86eba0fff63f16e836cc588f1692fb05cb4e3587",
+    "tests/test_api.py": "200e823605813327b276515da39740cba536ba2f",
+    "tests/test_service.py": "6ae4628a18693fcb680d1f021a4f0e382e921174",
+    "docs/development/dev-sandbox-operation-feedback.md": "98a0f58a549dd552877841f76e356897302df0b4"
+  },
+  "protected_blobs": {
+    "backend/models.py": "fe16d471f8a4f6525d17f2ff567a56afb079ec4d",
+    "backend/worker.py": "457c69f1eafcb8ba29e43d8753a314cbed6850ed",
+    "frontend/package.json": "a848cb3291105be9ea39276202cc8416b3b6b5c6",
+    "frontend/package-lock.json": "d41a1412ced4121faa655f17ba8c64bb7ecd4faa",
+    "docs/requirements/req-sandbox-operation-feedback.md": "0ee17cd74499752a2ec9cd1d2d3d526330eac955",
+    "docs/design/design-sandbox-operation-feedback.md": "f6bb50dc4e36de0c9dfa504d365ef85de3033dee",
+    "tests/e2e/test_portal.py": "fdae1080413c28e6503810c8b35f23bd3b7331a2",
+    ".github/agents/role-architect.agent.md": "0ab965a9e6f21a1a071d38d57e328210e4276501",
+    ".github/agents/role-developer.agent.md": "7a2bd85121405e996f4f37d09b5b7c3ce8f67d7f",
+    ".github/agents/role-development-readiness-reviewer.agent.md": "49f222c7b7d8377330f8e994c1e4890973836c00",
+    ".github/agents/role-planner.agent.md": "c613265fb432e9f0b368ba9b3e0e544532393993",
+    ".github/agents/role-pm.agent.md": "4e1ff3ab0f5151f716a967c3029b78b428581af0",
+    ".github/agents/SDLCRole_Architect.agent.md": "ec119dae485ec1c8f0f33cb2d6cb535c1fdb577d",
+    ".github/agents/SDLCRole_Dev.agent.md": "a1c023e6519bec86b41d8c1127324a2708513f83",
+    ".github/agents/SDLCRole_PM.agent.md": "80fe9a6cad51bafc991a64cab2875b37f105c682",
+    ".github/agents/SDLCRole_Test.agent.md": "7767447899ae24e722ca224ffde9790852f622b7",
+    "migrations/env.py": "50306be8f7e7433c9d37f8822c3f9cb581e62e7c",
+    "migrations/versions/0001_initial.py": "f99e94d226bab82ab51b8cfa86bf836b5e84c7f4",
+    "migrations/versions/0002_create_reconciliation.py": "c85d7c1713f8e17e4b94d050da435a0998751bd5",
+    "migrations/versions/0003_device_activation.py": "bd8674ae14d87458a5f8a559306c1469ad2c12d9",
+    "migrations/versions/0004_pat_credential.py": "76eb48729188724732af30afab1bc11867122db3"
+  }
+}

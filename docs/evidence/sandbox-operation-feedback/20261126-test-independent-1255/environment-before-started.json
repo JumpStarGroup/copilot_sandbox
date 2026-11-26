@@ -1,0 +1,9 @@
+{
+  "command": [
+    "python",
+    "tests/e2e/environment_check.py",
+    "before"
+  ],
+  "cwd": "C:\\source\\copilot_sandbox",
+  "started": 1795669075.779438
+}

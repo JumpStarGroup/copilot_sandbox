@@ -1,0 +1,11 @@
+{
+  "command": [
+    "python",
+    "-c",
+    "import sys,hashlib; sys.path.insert(0,'tests/e2e'); from run_evidence import ROOT,save; p=ROOT/'docs/testing/test-sandbox-operation-feedback.md'; b=p.read_bytes(); assert len(b)>0; save('report-meta.json', {'path':str(p),'bytes':len(b),'sha256':hashlib.sha256(b).hexdigest(),'conclusion':'failed','issue_sync':'not_completed','owned_server':'stopped'}); print('Nonempty report saved; failure and cleanup recorded.')"
+  ],
+  "cwd": "C:\\source\\copilot_sandbox",
+  "started": 1795670055.6115646,
+  "ended": 1795670055.7634206,
+  "exit_code": 0
+}

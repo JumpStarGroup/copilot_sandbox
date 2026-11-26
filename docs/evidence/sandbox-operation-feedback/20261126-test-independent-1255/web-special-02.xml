@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="3" time="18.842" timestamp="2026-11-26T13:02:03.969626" hostname="JunQian-Laptop"><testcase classname="tests.e2e.test_operation_feedback" name="test_exact_bilingual_rendered_approval_and_environment_gates[False-False]" time="4.485" /><testcase classname="tests.e2e.test_operation_feedback" name="test_exact_bilingual_rendered_approval_and_environment_gates[False-True]" time="4.476" /><testcase classname="tests.e2e.test_operation_feedback" name="test_exact_bilingual_rendered_approval_and_environment_gates[True-False]" time="9.613"><failure message="AssertionError: Locator expected to be enabled&#10;Actual value: disabled &#10;Call log:&#10;  - Expect &quot;to_be_enabled&quot; with timeout 5000ms&#10;  - waiting for get_by_role(&quot;button&quot;, name=&quot;开始激活&quot;)&#10;    14 × locator resolved to &lt;button disabled type=&quot;button&quot; class=&quot;ant-btn css-dev-only-do-not-override-6wmuu9 ant-btn-primary ant-btn-color-primary ant-btn-variant-solid&quot;&gt;…&lt;/button&gt;&#10;       - unexpected value &quot;disabled&quot;">tests\e2e\test_operation_feedback.py:168: in test_exact_bilingual_rendered_approval_and_environment_gates
+    expect(page.get_by_role("button", name="开始激活")).to_be_enabled()
+E   AssertionError: Locator expected to be enabled
+E   Actual value: disabled 
+E   Call log:
+E     - Expect "to_be_enabled" with timeout 5000ms
+E     - waiting for get_by_role("button", name="开始激活")
+E       14 × locator resolved to &lt;button disabled type="button" class="ant-btn css-dev-only-do-not-override-6wmuu9 ant-btn-primary ant-btn-color-primary ant-btn-variant-solid"&gt;…&lt;/button&gt;
+E          - unexpected value "disabled"</failure></testcase></testsuite></testsuites>

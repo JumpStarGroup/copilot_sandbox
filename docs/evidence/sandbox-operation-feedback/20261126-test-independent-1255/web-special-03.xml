@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="5" time="27.128" timestamp="2026-11-26T13:02:38.693550" hostname="JunQian-Laptop"><testcase classname="tests.e2e.test_operation_feedback" name="test_exact_bilingual_rendered_approval_and_environment_gates[False-False]" time="4.497" /><testcase classname="tests.e2e.test_operation_feedback" name="test_exact_bilingual_rendered_approval_and_environment_gates[False-True]" time="4.498" /><testcase classname="tests.e2e.test_operation_feedback" name="test_exact_bilingual_rendered_approval_and_environment_gates[True-False]" time="5.056" /><testcase classname="tests.e2e.test_operation_feedback" name="test_exact_bilingual_rendered_approval_and_environment_gates[True-True]" time="4.550" /><testcase classname="tests.e2e.test_operation_feedback" name="test_pending_first_load_no_empty_flash_and_true_empty" time="8.113"><failure message="AssertionError: Locator expected to be visible&#10;Actual value: - banner:&#10;  - text: S / SANDBOX CONTROL DEVELOPER ENVIRONMENTS 概念验证 · 受控测试&#10;  - button &quot;global EN&quot;:&#10;    - img &quot;global&quot;&#10;    - text: EN&#10;  - button &quot;logout 退出登录&quot;:&#10;    - img &quot;logout&quot;&#10;    - text: 退出登录&#10;- main:&#10;  - complementary:&#10;    - text: CONTROL / 01&#10;    - button &quot;01 我的申请&quot;&#10;    - button &quot;02 我的 Sandbox&quot;&#10;    - text: ADMIN / 02&#10;    - button &quot;03 审批队列&quot;&#10;    - button &quot;04 全部申请&quot;&#10;    - button &quot;05 全部 Sandbox&quot;&#10;    - button &quot;06 审计记录&quot;&#10;    - text: T&#10;    - strong: tester&#10;    - text: 管理员&#10;  - text: 工作区概览&#10;  - heading &quot;欢迎回来, tester&quot; [level=2]:&#10;    - text: 欢迎回来,&#10;    - emphasis: tester&#10;  - paragraph: 在这里查看环境申请和交付进度。&#10;  - text: / 01&#10;  - alert:&#10;    - img &quot;exclamation-circle&quot;&#10;    - text: 当前环境未启用激活。PAT 交付流程已在受控测试中验证；实际可用性取决于当前配置。 创建、保留或恢复 Azure 资源可能产生费用。&#10;  - text: 02 / ADMIN&#10;  - heading &quot;审批队列&quot; [level=3]&#10;  - textbox &quot;输入申请人 login 查找&quot;&#10;  - combobox &quot;选择精确申请人&quot;&#10;  - text: 选择精确申请人&#10;  - button &quot;上一页候选&quot; [disabled]&#10;  - button &quot;下一页候选&quot;&#10;  - combobox &quot;资源类型&quot;&#10;  - text: 资源类型&#10;  - button &quot;清除筛选&quot;&#10;  - paragraph: 输入只查找候选；选择稳定 ID 后才筛选。清除输入或选择会取消该精确筛选。&#10;  - paragraph: 筛选和排序先作用于服务端全部记录，再分页。状态按选项顺序排序，未知值升降序均最后；同值按平台记录创建时间从新到旧排列。&#10;  - alert:&#10;    - img &quot;close-circle&quot;&#10;    - text: 管理员记录读取失败。 加载失败&#10;    - button &quot;重新读取状态&quot;&#10;  - button &quot;上一页&quot; [disabled]&#10;  - button &quot;下一页&quot; [disabled]&#10;- contentinfo: SANDBOX CONTROL GITHUB × AZURE / POC&#10;Error: element(s) not found &#10;Call log:&#10;  - Expect &quot;to_be_visible&quot; with timeout 5000ms&#10;  - waiting for get_by_text(&quot;暂无待审批申请。&quot;, exact=True)">tests\e2e\test_operation_feedback.py:196: in test_pending_first_load_no_empty_flash_and_true_empty
+    expect(page.get_by_text("暂无待审批申请。", exact=True)).to_be_visible()
+E   AssertionError: Locator expected to be visible
+E   Actual value: - banner:
+E     - text: S / SANDBOX CONTROL DEVELOPER ENVIRONMENTS 概念验证 · 受控测试
+E     - button "global EN":
+E       - img "global"
+E       - text: EN
+E     - button "logout 退出登录":
+E       - img "logout"
+E       - text: 退出登录
+E   - main:
+E     - complementary:
+E       - text: CONTROL / 01
+E       - button "01 我的申请"
+E       - button "02 我的 Sandbox"
+E       - text: ADMIN / 02
+E       - button "03 审批队列"
+E       - button "04 全部申请"
+E       - button "05 全部 Sandbox"
+E       - button "06 审计记录"
+E       - text: T
+E       - strong: tester
+E       - text: 管理员
+E     - text: 工作区概览
+E     - heading "欢迎回来, tester" [level=2]:
+E       - text: 欢迎回来,
+E       - emphasis: tester
+E     - paragraph: 在这里查看环境申请和交付进度。
+E     - text: / 01
+E     - alert:
+E       - img "exclamation-circle"
+E       - text: 当前环境未启用激活。PAT 交付流程已在受控测试中验证；实际可用性取决于当前配置。 创建、保留或恢复 Azure 资源可能产生费用。
+E     - text: 02 / ADMIN
+E     - heading "审批队列" [level=3]
+E     - textbox "输入申请人 login 查找"
+E     - combobox "选择精确申请人"
+E     - text: 选择精确申请人
+E     - button "上一页候选" [disabled]
+E     - button "下一页候选"
+E     - combobox "资源类型"
+E     - text: 资源类型
+E     - button "清除筛选"
+E     - paragraph: 输入只查找候选；选择稳定 ID 后才筛选。清除输入或选择会取消该精确筛选。
+E     - paragraph: 筛选和排序先作用于服务端全部记录，再分页。状态按选项顺序排序，未知值升降序均最后；同值按平台记录创建时间从新到旧排列。
+E     - alert:
+E       - img "close-circle"
+E       - text: 管理员记录读取失败。 加载失败
+E       - button "重新读取状态"
+E     - button "上一页" [disabled]
+E     - button "下一页" [disabled]
+E   - contentinfo: SANDBOX CONTROL GITHUB × AZURE / POC
+E   Error: element(s) not found 
+E   Call log:
+E     - Expect "to_be_visible" with timeout 5000ms
+E     - waiting for get_by_text("暂无待审批申请。", exact=True)</failure></testcase></testsuite></testsuites>

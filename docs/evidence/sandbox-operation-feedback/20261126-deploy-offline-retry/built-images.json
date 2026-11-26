@@ -1,0 +1,10 @@
+{
+  "api": {
+    "reference": "copilot_sandbox-api",
+    "image_id": "sha256:2621cbac7d4102df66641e5c32eb9e07a11d66fc6e1a1de4c70c17f031cde03e"
+  },
+  "web": {
+    "reference": "copilot_sandbox-web",
+    "image_id": "sha256:e8baee36e4581fedc2d5d8403a9154122f9476d4f6f3526f6c4eb96b3d4edc7c"
+  }
+}

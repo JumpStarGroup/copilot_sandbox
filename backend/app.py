@@ -5,24 +5,28 @@ import time
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from urllib.parse import urlencode, urlsplit
+from uuid import UUID
 
 import jwt
 import requests
 from flask import Flask, g, jsonify, redirect, request, session
-from sqlalchemy import create_engine, or_, select, text, update
+from sqlalchemy import case, create_engine, exists, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from .azure_sandboxes import AmbiguousOperationError, AzureSandboxError, create_client_from_env
 from .database import require_current_schema
 from .device_codes import DeviceCodeCipher, DeviceCodeError
 from .models import AuditEntry, SandboxRequest, SandboxResource, User
 from .service import (
+    ADMIN_STATUS_ORDER,
     ConflictError,
     ForbiddenError,
     NotFoundError,
     ServiceError,
     audit as append_audit,
+    admin_resource_projection,
+    admin_status_bucket,
     cancel_activation,
     confirm_readiness,
     decide_request,
@@ -32,11 +36,13 @@ from .service import (
     enqueue_resource_operation,
     has_resource_authorization,
     has_valid_authorization,
+    nonblank_query_value,
     reconcile_created_resource,
     refresh_resource_status,
     retry_resource,
     propose_environment_name,
     reserve_pat_activation,
+    sandbox_creation_status,
     submit_request,
     withdraw_request,
 )
@@ -126,6 +132,14 @@ def create_app(config=None):
 
     @app.after_request
     def protect_activation_responses(response):
+        if request.path in ("/api/admin/requests", "/api/v1/admin/requests", "/api/v1/admin/resources",
+                            "/api/v1/admin/applicants"):
+            response.headers["Cache-Control"] = "no-store"
+            response.vary.add("Cookie")
+            if "db" in g:
+                # End the read snapshot after serialization, including error responses.
+                # Never commit any incidental mutation in a read-only administrator query.
+                g.db.rollback()
         if request.path.startswith("/api/v1/resources/") and request.path.endswith("/activation"):
             response.headers["Cache-Control"] = "no-store"
             response.headers["Pragma"] = "no-cache"
@@ -204,8 +218,8 @@ def create_app(config=None):
             raise ServiceError("Pagination limit must be between 1 and 100 and offset cannot be negative.")
         return limit, offset
 
-    def serialize_request(item):
-        return {
+    def serialize_request(item, admin=False, now=None, projection=None):
+        result = {
             "id": item.id,
             "owner": item.owner.login,
             "purpose": item.purpose,
@@ -218,9 +232,23 @@ def create_app(config=None):
             "resource_id": item.resource.id if item.resource else None,
             "created_at": item.created_at.isoformat(),
         }
+        if admin:
+            resource = item.resource
+            delivery = serialize_resource(resource, now=now) if resource else None
+            result.update(
+                owner_user_id=item.user_id,
+                sandbox_creation_status=sandbox_creation_status(resource),
+                delivery_status=delivery["provisioning_status"] if delivery else None,
+                delivery_message=delivery["user_error_message"] if delivery else None,
+                raw_status=item.status,
+                raw_sandbox_type=item.sandbox_type,
+            )
+            if projection:
+                result.update(projection)
+        return result
 
-    def serialize_resource(item, admin=False):
-        authorization_valid = has_resource_authorization(item)
+    def serialize_resource(item, admin=False, now=None, projection=None):
+        authorization_valid = has_resource_authorization(item, now)
         requires_reauthorization = not authorization_valid and item.provisioning_status == "completed"
         result = {
             "id": item.id,
@@ -279,10 +307,108 @@ def create_app(config=None):
             "created_at": item.created_at.isoformat(),
         }
         if admin:
+            result["owner_user_id"] = item.owner_user_id
+            result["sandbox_type"] = item.application.sandbox_type if item.application else "unknown"
+            result["raw_sandbox_type"] = item.application.sandbox_type if item.application else None
+            for field in ("provisioning_status", "lifecycle_status", "readiness_status"):
+                result[f"raw_{field}"] = getattr(item, field)
+                if result[field] not in ADMIN_STATUS_ORDER[field]:
+                    result[field] = "unknown"
+            if result["sandbox_type"] not in ADMIN_STATUS_ORDER["sandbox_type"]:
+                result["sandbox_type"] = "unknown"
             result["azure_sandbox_id"] = item.azure_sandbox_id
             result["diagnostic_details"] = item.diagnostic_details
             result["failed_operation_type"] = item.failed_operation_type
+        if projection:
+            result.update(projection)
         return result
+
+    def admin_query_parameters(fields, ids=(), extra=()):
+        allowed = {"limit", "offset", "sort_by", "sort_order", *fields, *ids, *extra}
+        if set(request.args) - allowed:
+            raise ServiceError("Unknown query parameter.")
+        values = {}
+        for key in request.args:
+            items = request.args.getlist(key)
+            if key not in fields and len(items) != 1:
+                raise ServiceError("Repeated single-value query parameter.")
+            if any(not item.strip() for item in items):
+                raise ServiceError("Empty query parameter.")
+            if key in fields:
+                if any(item not in (*ADMIN_STATUS_ORDER[key], "unknown") for item in items):
+                    raise ServiceError("Invalid query value.")
+                values[key] = list(dict.fromkeys(items))
+            else:
+                values[key] = items[0]
+        for key in ("limit", "offset", "owner_user_id", "request_id"):
+            if key in values and (not values[key].isascii() or not values[key].isdigit()):
+                raise ServiceError("Invalid integer query value.")
+        for key in ids:
+            if key not in values:
+                continue
+            if key == "resource_id":
+                try:
+                    if str(UUID(values[key])) != values[key].lower():
+                        raise ValueError()
+                    values[key] = str(UUID(values[key]))
+                except ValueError as exc:
+                    raise ServiceError("Invalid resource ID.") from exc
+            elif int(values[key]) < 1:
+                raise ServiceError("ID must be a positive integer.")
+            else:
+                values[key] = int(values[key])
+        if "created_only" in values and values["created_only"] not in ("true", "false"):
+            raise ServiceError("Invalid created_only value.")
+        if ("sort_by" in values) != ("sort_order" in values):
+            raise ServiceError("Sort field and order must be supplied together.")
+        if "sort_by" in values and (
+            values["sort_by"] not in ("owner", "created_at", *fields)
+            or values["sort_order"] not in ("asc", "desc")
+        ):
+            raise ServiceError("Invalid sorting.")
+        return values, page()
+
+    def admin_order(model, projection, values, default):
+        field = values.get("sort_by")
+        if not field:
+            return default
+        descending = values["sort_order"] == "desc"
+        tail = [model.created_at.desc(), model.id.desc()]
+        if field == "owner":
+            expression = func.lower(User.login)
+            return [case((nonblank_query_value(User.login), 0), else_=1), expression.desc() if descending else expression.asc(),
+                    User.id.asc(), *tail]
+        if field == "created_at":
+            return [case((model.created_at.is_(None), 1), else_=0),
+                    model.created_at.desc() if descending else model.created_at.asc(), model.id.desc()]
+        expression = projection[field]
+        rank = case(*[(expression == value, index) for index, value in enumerate(ADMIN_STATUS_ORDER[field])],
+                    else_=len(ADMIN_STATUS_ORDER[field]))
+        return [case((expression == "unknown", 1), else_=0), rank.desc() if descending else rank.asc(), *tail]
+
+    def admin_list_response(statement, order, pagination, serializer, now):
+        # Authentication, COUNT and page share the request Session's short read transaction.
+        begin_admin_read()
+        total = db().scalar(statement.with_only_columns(func.count(), maintain_column_froms=True))
+        limit, offset = pagination
+        records = db().execute(statement.order_by(*order).limit(limit).offset(offset)).all()
+        items = []
+        for record in records:
+            projection = dict(list(record._mapping.items())[1:])
+            if "unknown" in projection.values():
+                app.logger.warning("Unrecognized administrator list projection: record=%s", record[0].id)
+            items.append(serializer(record[0], admin=True, now=now, projection=projection))
+        response = jsonify(items)
+        response.headers["X-Total-Count"] = str(total)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def begin_admin_read():
+        connection = db().connection()
+        # Python sqlite3 legacy transaction mode does not BEGIN for SELECT. Make the
+        # short snapshot explicit; MySQL already uses the Session's read transaction.
+        if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+            connection.exec_driver_sql("BEGIN")
 
     def visible_resource(resource_id):
         item = db().get(SandboxResource, resource_id)
@@ -549,9 +675,52 @@ def create_app(config=None):
     @app.get("/api/v1/admin/requests")
     @authenticated(admin=True)
     def admin_requests():
-        limit, offset = page()
-        items = db().scalars(select(SandboxRequest).order_by(SandboxRequest.id.desc()).limit(limit).offset(offset)).all()
-        return jsonify([serialize_request(item) for item in items])
+        now = datetime.now(timezone.utc)
+        values, pagination = admin_query_parameters(("status", "sandbox_type"), ("owner_user_id", "request_id"))
+        projection = {
+            "status": admin_status_bucket(SandboxRequest.status, "status"),
+            "sandbox_type": admin_status_bucket(SandboxRequest.sandbox_type, "sandbox_type"),
+            "delivery_status": case((SandboxResource.id.is_(None), None),
+                                    else_=admin_resource_projection(now)["provisioning_status"]),
+        }
+        statement = select(SandboxRequest, *[expr.label(key) for key, expr in projection.items()]).outerjoin(
+            User, User.id == SandboxRequest.user_id
+        ).outerjoin(SandboxResource, SandboxResource.request_id == SandboxRequest.id)
+        for field in ("status", "sandbox_type"):
+            if field in values:
+                statement = statement.where(projection[field].in_(values[field]))
+        for field, column in (("owner_user_id", SandboxRequest.user_id), ("request_id", SandboxRequest.id)):
+            if field in values:
+                statement = statement.where(column == values[field])
+        statement = statement.options(joinedload(SandboxRequest.owner),
+                                      joinedload(SandboxRequest.resource).joinedload(SandboxResource.owner))
+        return admin_list_response(statement, admin_order(SandboxRequest, projection, values, [SandboxRequest.id.desc()]),
+                                   pagination, serialize_request, now)
+
+    @app.get("/api/v1/admin/applicants")
+    @authenticated(admin=True)
+    def admin_applicants():
+        # Candidate lookup is independent of all business list filters.
+        values, (limit, offset) = admin_query_parameters((), extra=("q",))
+        if "sort_by" in values:
+            raise ServiceError("Candidate sorting is fixed.")
+        q = values.get("q", "").strip()
+        if len(q) > 255:
+            raise ServiceError("Candidate query is too long.")
+        statement = select(User).where(or_(
+            exists().where(SandboxRequest.user_id == User.id),
+            exists().where(SandboxResource.owner_user_id == User.id),
+        ))
+        if q:
+            escaped = q.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            statement = statement.where(func.lower(User.login).like(f"%{escaped}%", escape="!"))
+        begin_admin_read()
+        total = db().scalar(statement.with_only_columns(func.count(), maintain_column_froms=True))
+        items = db().scalars(statement.order_by(func.lower(User.login), User.id).limit(limit).offset(offset)).all()
+        response = jsonify([{"id": item.id, "login": item.login, "github_user_id": item.github_id} for item in items])
+        response.headers["X-Total-Count"] = str(total)
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.post("/api/admin/requests/<int:request_id>/decision")
     @app.post("/api/v1/admin/requests/<int:request_id>/decision")
@@ -774,14 +943,27 @@ def create_app(config=None):
     @app.get("/api/v1/admin/resources")
     @authenticated(admin=True)
     def admin_resources():
-        limit, offset = page()
-        items = db().scalars(
-            select(SandboxResource)
-            .order_by(SandboxResource.created_at.desc(), SandboxResource.id.desc())
-            .limit(limit)
-            .offset(offset)
-        ).all()
-        return jsonify([serialize_resource(item, admin=True) for item in items])
+        now = datetime.now(timezone.utc)
+        fields = ("provisioning_status", "lifecycle_status", "readiness_status", "sandbox_type")
+        values, pagination = admin_query_parameters(fields, ("owner_user_id", "resource_id"), ("created_only",))
+        projection = admin_resource_projection(now)
+        statement = select(SandboxResource, *[expr.label(key) for key, expr in projection.items()]).outerjoin(
+            SandboxRequest, SandboxRequest.id == SandboxResource.request_id
+        ).outerjoin(User, User.id == SandboxResource.owner_user_id)
+        for field in fields:
+            if field in values:
+                statement = statement.where(projection[field].in_(values[field]))
+        for field, column in (("owner_user_id", SandboxResource.owner_user_id), ("resource_id", SandboxResource.id)):
+            if field in values:
+                statement = statement.where(column == values[field])
+        if values.get("created_only") == "true":
+            statement = statement.where(nonblank_query_value(SandboxResource.azure_sandbox_id))
+        statement = statement.options(joinedload(SandboxResource.owner), joinedload(SandboxResource.application))
+        return admin_list_response(
+            statement, admin_order(SandboxResource, projection, values,
+                                   [SandboxResource.created_at.desc(), SandboxResource.id.desc()]),
+            pagination, serialize_resource, now,
+        )
 
     @app.post("/api/v1/admin/resources/<resource_id>/retry")
     @authenticated(admin=True)

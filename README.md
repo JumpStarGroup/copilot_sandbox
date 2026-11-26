@@ -10,6 +10,8 @@
 
 ### PAT 路径（隔离 PoC）
 
+激活弹窗的 PAT 输入框下方提供 [创建细粒度 PAT](https://github.com/settings/personal-access-tokens/new) 和 [GitHub 操作说明](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli#authenticating-with-a-personal-access-token)。资源所有者请选择与申请相同的 GitHub 个人账号，并添加 `Copilot Requests` 账号权限。
+
 经授权后，申请人在网站输入本人具有 Copilot 权限的细粒度 PAT。浏览器将它 POST 给平台 API；API 使用自己的 Azure 身份向 Sandbox Group 创建单独命名的凭据，数据库和 worker 仅保存或使用凭据名称，不保存 PAT。worker 检查凭据状态，并使用 GitHub Copilot preset 和该名称创建 Sandbox，随后远程启动临时 systemd host。API 和 worker 是同一平台的独立进程：API 直接处理一次性 PAT，worker 从数据库领取不含 PAT 的任务。
 
 只在受控测试环境并经确认后开启：先备份数据库、运行 Alembic 到最新版本，然后配置 API 和 worker 的 Azure 身份、同一目标 Group 及 worker 镜像，启动含 worker 的 Compose 部署，最后设置 `PAT_ACTIVATION_AVAILABLE=true`。API 因直传也需要 Azure 身份，扩大了持有该身份的进程范围；应由管理员按最小权限配置和评审。网站必须使用受信任的 HTTPS（本机 loopback HTTP 仅限本机测试），禁止代理、APM 或错误追踪记录请求体或凭据响应。不要把 PAT 发到聊天或保存到配置文件。`DEVICE_CODE_KEY` 不用于 PAT 路径。
@@ -38,7 +40,11 @@ Sandbox 内 CLI 进程组件使用隔离目录、去除环境中的 GitHub/Azure
 
 Sandbox 因空闲自动暂停等原因在平台外发生状态变化时，所有者或管理员可按需点击“刷新状态”，平台只调用 Azure 状态读取接口；读取失败会显示未知，不启动或停止资源。刷新后若资源运行中，需重新确认客户端连接。状态读取是否会影响目标 ACA 环境的暂停行为仍需真实验证。
 
-创建结果不确定时，管理员可在“全部 Sandbox”中提交**已通过 Azure 操作记录独立核实归属**的现有 Sandbox ID。worker 只在同一 Sandbox Group 内读取候选资源，核对 ID、平台资源标签、原创建操作标签以及稳定运行状态；匹配后关联资源并保留待初始化状态，不表示 host 已就绪。标签只是关联线索，不证明资源归属。此流程不会根据空列表或未找到结果认定资源不存在，也不会自动重试创建。停止、恢复、初始化或删除结果不确定时的管理员对账操作尚未实现，需保留状态并人工处理。
+管理员“审批队列”只显示待审批申请；“全部申请”保留批准、拒绝、撤回等全部历史，通过关联资源详情管理尚未创建或创建结果未知的记录。“全部 Sandbox”只查询核实有非空 Azure ID 的记录，包含明确标识的已删除历史，不表示实例当前仍可用。申请人候选输入独立查找，选择稳定用户 ID 后精确筛选；类型及各状态的筛选、排序在服务端全量执行后分页。VS Code 仅预留查询，不开放申请或创建。
+
+管理员列表保留数组及旧默认分页/未过滤行为；新增 `X-Total-Count` 和 `Cache-Control: no-store`。新页面必须使用兼容 API，缺少总数头时明确失败，不降级为当前页筛选。列表读取不触发 Azure 探测或业务写入。
+
+创建结果不确定时，管理员可在“全部申请”的关联资源详情中提交**已通过 Azure 操作记录独立核实归属**的现有 Sandbox ID。worker 只在同一 Sandbox Group 内读取候选资源，核对 ID、平台资源标签、原创建操作标签以及稳定运行状态；匹配后关联资源并保留待初始化状态，不表示 host 已就绪。标签只是关联线索，不证明资源归属。此流程不会根据空列表或未找到结果认定资源不存在，也不会自动重试创建。停止、恢复、初始化或删除结果不确定时的管理员对账操作尚未实现，需保留状态并人工处理。
 
 本机 Copilot CLI 1.0.113 将 `--environment-host` 报告为已改名的参数，并接受 `--host-environment`；Sandbox 中应以其实际 CLI 版本和镜像验证结果为准。
 
@@ -62,14 +68,13 @@ git remote -v
 1. 在 GitHub 创建网站 OAuth 应用，回调地址设置为 `http://127.0.0.1:8080/api/auth/callback`。当前审批阶段不需要 Azure 服务主体或 Sandbox Group。
 2. 如果 `.env` 不存在，复制 `.env.example` 为 `.env`；不要覆盖已有配置。填写配置并限制该文件的访问权限。`APP_SECRET` 和 `JWT_SECRET` 分别使用至少 32 个字符的独立随机秘密，可在本机分别运行两次 `python -c "import secrets; print(secrets.token_hex(32))"` 生成；`DATABASE_URL` 使用 `mysql+pymysql://用户:密码@mysql:3306/sandbox`，其中用户名和密码的特殊字符须进行 URL 百分号编码，并与 MySQL 配置一致。不要提交 `.env`、密钥或证书。
 3. 本机 HTTP 不需要证书；`compose.local-http.yaml` 固定监听 `127.0.0.1:8080`，并固定使用 `PUBLIC_BASE_URL=http://127.0.0.1:8080`、`COOKIE_SECURE=false`。此模式不能供其他设备访问，不得通过代理或端口转发暴露到网络。
-4. 在项目目录依次运行：
+4. 在项目根目录运行 [启动脚本](scripts/start.py)（需要 Python 3 和支持 `up --wait` 的 Docker Compose v2）：
 
-   ```powershell
-   docker compose -f compose.local-http.yaml up -d mysql
-   docker compose -f compose.local-http.yaml run --rm --no-deps api python -m alembic upgrade head
-   docker compose -f compose.local-http.yaml up -d
-   docker compose -f compose.local-http.yaml ps
+   ```text
+   python scripts/start.py local-http
    ```
+
+   Linux 上如果 Python 3 的命令名为 `python3`，将示例中的 `python` 换为 `python3`。脚本等待 MySQL 健康、执行 `alembic upgrade head`、启动 API 和 Web，并显示容器状态；任一步失败即停止，不启动 Azure worker。运行前确认当前 Docker context 和 Compose 项目是自己获准操作的本机环境；不要对共享实例运行此命令。
 
 5. 本机浏览器访问 `http://127.0.0.1:8080`。同一台机器的其他用户或恶意程序仍可能访问本机服务；不要将此模式用于生产。
 
@@ -205,6 +210,14 @@ with open(r"C:\secure-backups\sandbox.sql", "rb") as backup:
 
 ## 开发验证
 
+### 四角色协作与开发规范
+
+使用 [四角色工作流与开发规范](docs/PROJECT-WORKFLOW-ROLES-DEV-TEST.md) 执行需求、设计、开发和独立测试。正式 Custom Agent 仅保留 [.github/agents](.github/agents) 中的四个中文 `SDLCRole` 角色，兼容 Copilot CLI/harness，不依赖 VS Code 交接按钮。
+
+在项目根目录运行 `copilot --agent SDLCRole_PM`，或在会话中用 `/agent` 选择角色。详细产物必须保存在本机 `docs`；授权“查重并登记/通过 Issue 跟踪本任务”后，PM 通过 GitHub MCP 搜索并核对候选，同一需求复用、无匹配时登记，再回写本机文档。四角色在规定节点读取最新 Issue，并通过 MCP 自动同步阶段评论。未提供编号不代表跳过登记；候选歧义、未关联或同步失败要明确报告，正文更新、关闭 Issue、标签、提交、推送、PR 和发布需对应授权。
+
+### 应用验证命令
+
 ```powershell
 python -m pip install -r requirements-test.txt
 python -m playwright install chromium
@@ -214,7 +227,26 @@ npm ci
 npm run build
 ```
 
-浏览器测试需先启动前端开发服务器，在另一终端设置 `PORTAL_E2E_URL=http://127.0.0.1:5173`，再运行 `python -m pytest -q tests\e2e`。设备授权和 host 测试使用模拟 CLI 进程、模拟 Sandbox 和模拟用户码，不操作本机已登录的 Copilot CLI；浏览器测试中的 API、Azure 和 GitHub 行为也是模拟，不代表真实账号或云服务集成已通过。
+只运行使用模拟 API 的浏览器测试时，不需要 Docker 或后端。若尚未安装前端依赖，先在项目根目录运行 `npm --prefix frontend ci`。再启动前端服务（前台运行，按 `Ctrl+C` 停止）：
+
+```text
+python scripts/start.py frontend
+```
+
+默认地址是 `http://127.0.0.1:5173`；端口已占用时不会自动换端口，可用 `frontend --port 5187` 显式选择。另开终端，将 `PORTAL_E2E_URL` 设为实际地址后运行测试：
+
+```powershell
+# Windows PowerShell
+$env:PORTAL_E2E_URL = 'http://127.0.0.1:5173'
+python -m pytest -q tests\e2e
+```
+
+```bash
+# Linux
+PORTAL_E2E_URL=http://127.0.0.1:5173 python3 -m pytest -q tests/e2e
+```
+
+设备授权和 host 测试使用模拟 CLI 进程、模拟 Sandbox 和模拟用户码，不操作本机已登录的 Copilot CLI；浏览器测试中的 API、Azure 和 GitHub 行为也是模拟，不代表真实账号或云服务集成已通过。
 
 MySQL 集成测试需使用名称以 `sandbox_test_` 开头的独立、已迁移测试库，设置 `MYSQL_TEST_DATABASE_URL` 后运行 `python -m pytest -q tests\integration\test_mysql.py`。本地浏览器/API/MySQL 联合测试还需配置 `LIVE_PORTAL_URL`、`LIVE_TEST_JWT_SECRET` 与测试服务使用的 JWT 密钥一致；它使用合成会话，不启动 Azure worker，也不能代替真实 GitHub 登录和 ACA 验收。
 

@@ -1,0 +1,30 @@
+{
+  "captured_at": "2026-11-26T04:27:19.777799+00:00",
+  "command": [
+    "git",
+    "--no-pager",
+    "diff",
+    "--check"
+  ],
+  "exit_code": 0,
+  "output": "",
+  "product_and_tests_match_validated_manifest": true,
+  "matched_files": 8,
+  "dev_record": "docs\\development\\dev-sandbox-operation-feedback.md",
+  "dev_record_nonempty": true,
+  "dev_record_sha256": "3c4b2fc1536c51fa5a46740216cd252bb6d1429601305f8f6079c4653da006c5",
+  "evidence_sha256": {
+    "after-build-blocked.json": "facf44970c8d315de56ed6bfccb214683fa66bdcc28b24d49db34ca5449d582a",
+    "before.json": "c6833400457ef260d535f1d008805d006b6f83b586b631acf0249666d083e3c2",
+    "build-api-web-meta.json": "a42a1c6efd7f79e07efffb0cf044ebb2f9db1b6d008c950e779c4142f5987ea9",
+    "build-api-web.log": "ca101e05559e39579eda893677fa0cceff971c575ec2d6628f831acb385e2df7",
+    "candidate-content-check.json": "ef92b5fa0ce000e3c7e2b58e4d8b758c810c4a0f753a2585b86b2e68094d244b",
+    "deployment-result.json": "f31b3f57dc04cb0bd6f1bfba2aec1abdec53ea860b6196917343379fdb3111fd",
+    "deployment_check.py": "139d4b5ade9d6faec490c2e7601e85c7e8eda0f3f637bd26acadbc64325086ed",
+    "failure-1795667106572836700.json": "6fe94eb07b22758d24b441f6ed10fadb653a9fb74a03a52b271b43e343b339ad",
+    "prebuild-check.json": "10ff2054e8d63756cedd1cd20f46f016c59e9f03fc72ecc09a9ffca970b89dae",
+    "rollback-images.json": "d18848983819541893a8a75b44319670321f16c3599f1ba873f29ba2156364f2"
+  },
+  "final_stage": "BLOCKED_BEFORE_DEPLOYMENT",
+  "issue_sync": "NOT_COMPLETED: no Issue registered; MCP write/comment capability unavailable; no bypass"
+}

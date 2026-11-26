@@ -1,0 +1,24 @@
+{
+  "tests/test_api.py": {
+    "original_count": 27,
+    "current_count": 36,
+    "removed": [],
+    "changed_original": []
+  },
+  "tests/test_service.py": {
+    "original_count": 9,
+    "current_count": 11,
+    "removed": [],
+    "changed_original": []
+  },
+  "tests/e2e/test_portal.py": {
+    "original_count": 13,
+    "current_count": 13,
+    "removed": [],
+    "changed_original": [
+      "test_admin_reconciliation_requires_evidence_confirmation",
+      "test_request_without_prior_authorization_withdrawal_and_admin_review",
+      "test_resource_connection_lifecycle_and_delete_confirmation"
+    ]
+  }
+}

@@ -1,0 +1,187 @@
+{
+  "differences": [],
+  "snapshot": {
+    "captured_at": "2026-11-26T04:31:46.573941+00:00",
+    "context": "desktop-linux",
+    "endpoint": "npipe:////./pipe/dockerDesktopLinuxEngine",
+    "compose_files": [
+      "compose.local-http.yaml",
+      "compose.worker.yaml",
+      "compose.pat-local.yaml"
+    ],
+    "compose_config_sha256": "2d9943471f68a83863c4afc0e356075a6c1d30d257e0eb121ecc2c091fe45415",
+    "compose_services_sha256": {
+      "api": "a373729409c39f903e93e405828d111469dc78bd91019fa76709d5aa7f13c2e2",
+      "mysql": "ae608eb54d6140aae7f17ee1cc5488a75f0e713ae4d8eeda58affc25aabc7125",
+      "web": "902946085b9d1ef8920dbcdc3a5b78e26c75a8fdb3d78ade0511297054181bc2",
+      "worker": "5029201235df0cdb76b3dbb7566b5d6ac3d8da26845d98cc2eb2112988045fd0"
+    },
+    "containers": {
+      "api": {
+        "id": "bfdee80ae2a35724564985ef7b70b2a05c34a4acd5d189ce02f5281267dc8988",
+        "image_id": "sha256:7d98d2b38b8b1ef6a0ae39043986d646e95dbc498c2aa63472c171e1b2d68907",
+        "image_reference": "copilot_sandbox-api",
+        "labels": {
+          "com.docker.compose.project": "copilot_sandbox",
+          "com.docker.compose.service": "api",
+          "com.docker.compose.project.working_dir": "c:\\source\\copilot_sandbox",
+          "com.docker.compose.project.config_files": "c:\\source\\copilot_sandbox\\compose.local-http.yaml,c:\\source\\copilot_sandbox\\compose.worker.yaml,c:\\source\\copilot_sandbox\\compose.pat-local.yaml",
+          "com.docker.compose.config-hash": "4bdce080dab8185e0419f450c1328412d738747ba4530adf3c54d2cc301793b0"
+        },
+        "ports": {},
+        "mounts": [],
+        "environment_sha256": "ead953e4cfec8bc8dc4dd3a7b17936647529e2932941df4f57b109d5e3e9e1fd",
+        "runtime_spec_sha256": "23857ac9189bd6a437c78c1c4cabf740f0c813a03bd415e71f8bc5c3bddbc5e0",
+        "flags": {
+          "APPROVAL_ONLY": false,
+          "PAT_ACTIVATION_AVAILABLE": true,
+          "COOKIE_SECURE": false
+        },
+        "environment_matches_compose": true,
+        "running": true,
+        "health": "healthy",
+        "started_at": "2026-11-26T03:12:26.672146121Z"
+      },
+      "web": {
+        "id": "ad86c306e2126a5f26501fa7b428d7b03198aaf4f68f24c6a49825b67ba38ed7",
+        "image_id": "sha256:c4736105e29d56b843102ecb91ce931a598fd8589ed2d06e7638994401d303af",
+        "image_reference": "copilot_sandbox-web",
+        "labels": {
+          "com.docker.compose.project": "copilot_sandbox",
+          "com.docker.compose.service": "web",
+          "com.docker.compose.project.working_dir": "c:\\source\\copilot_sandbox",
+          "com.docker.compose.project.config_files": "c:\\source\\copilot_sandbox\\compose.local-http.yaml,c:\\source\\copilot_sandbox\\compose.worker.yaml,c:\\source\\copilot_sandbox\\compose.pat-local.yaml",
+          "com.docker.compose.config-hash": "f889e11c7da3eed2700c75aaf0d3e3f40f0e31c08bb61697a5040befb4282ab9"
+        },
+        "ports": {
+          "8080/tcp": [
+            {
+              "HostIp": "127.0.0.1",
+              "HostPort": "8080"
+            }
+          ]
+        },
+        "mounts": [
+          {
+            "type": "bind",
+            "source": "c:\\source\\copilot_sandbox\\frontend\\nginx.local-http.conf",
+            "target": "/etc/nginx/conf.d/default.conf",
+            "read_only": true
+          }
+        ],
+        "environment_sha256": "a98eb19859950bbd94cb5ebb1d906e2596a0687cccc86f7a580482f470c0ebc5",
+        "runtime_spec_sha256": "cc3518e33fdc134074c5f1bf222ec3fb715ef4f75340d8777d2c81a552eb779f",
+        "flags": {},
+        "environment_matches_compose": true,
+        "running": true,
+        "health": "not_configured",
+        "started_at": "2026-11-26T04:18:57.808588356Z"
+      },
+      "worker": {
+        "id": "98f3bb94d9563b95d11598adbd40054e216739985946f8496f00f38393263402",
+        "image_id": "sha256:40d9bb66b069d97589f85c7f9528dda97699bd1f08da331887ac99d14ceebe5e",
+        "image_reference": "copilot_sandbox-worker",
+        "labels": {
+          "com.docker.compose.project": "copilot_sandbox",
+          "com.docker.compose.service": "worker",
+          "com.docker.compose.project.working_dir": "C:\\source\\copilot_sandbox",
+          "com.docker.compose.project.config_files": "C:\\source\\copilot_sandbox\\compose.local-http.yaml,C:\\source\\copilot_sandbox\\compose.worker.yaml,C:\\source\\copilot_sandbox\\compose.pat-local.yaml",
+          "com.docker.compose.config-hash": "3d61d0eab24c528c436ced06cbdfa9c0a3675e84a048aa43efeaefe3832755a1"
+        },
+        "ports": {},
+        "mounts": [],
+        "environment_sha256": "a90e119d91b24e451b6c7f13ddfa706f3440fa745801a58391d7da5fe6d1d7f0",
+        "runtime_spec_sha256": "06d2f6cbf49a118db5c41952b14d41db6e02738627fbc358d691feb8c8d63c84",
+        "flags": {},
+        "environment_matches_compose": true,
+        "running": true,
+        "health": "healthy",
+        "started_at": "2026-11-25T12:20:06.907105146Z"
+      },
+      "mysql": {
+        "id": "7b3356e097ab27101e05b1e9d4cbd6a6c6484306d4cc6788e74ccf716f5746f6",
+        "image_id": "sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902",
+        "image_reference": "mysql:8.4",
+        "labels": {
+          "com.docker.compose.project": "copilot_sandbox",
+          "com.docker.compose.service": "mysql",
+          "com.docker.compose.project.working_dir": "C:\\source\\copilot_sandbox",
+          "com.docker.compose.project.config_files": "C:\\source\\copilot_sandbox\\compose.local-http.yaml",
+          "com.docker.compose.config-hash": "a164c8da91e44e8b5a3edabc8a85ad09237f38c67ba5388e5e5beae705997b8c"
+        },
+        "ports": {},
+        "mounts": [
+          {
+            "type": "volume",
+            "source": "/var/lib/docker/volumes/copilot_sandbox_mysql_data/_data",
+            "target": "/var/lib/mysql",
+            "read_only": false
+          }
+        ],
+        "environment_sha256": "75a782736b7e21d79509ef95cd2d510614baeb11ffc38c8cd288457328cefb23",
+        "runtime_spec_sha256": "8c5263a44700af7bc75e4840021e551c288c7b4a45f042aecee4901987cb3e0f",
+        "flags": {},
+        "environment_matches_compose": true,
+        "running": true,
+        "health": "healthy",
+        "started_at": "2026-11-25T12:20:06.895599524Z"
+      }
+    },
+    "input_lock": {
+      "head": "385e913ba70bf16663c749b076d9646e11277317",
+      "branch": "chore/agent-workflow-governance",
+      "sha256": {
+        ".dockerignore": "92f1c683f6e2af1cabe8fee0bb247d6e1c2c159f9553df5e9bbbd419a3c00eea",
+        ".env": "f90ca237a0dbfef4bb55916d2cb04d8bc210de89a442bec3670567d4f00bdbb5",
+        "README.md": "43706961a1a32a42d9d4da3f054263a864d4317c289e59c2a87d17f2f4b3a6e3",
+        "alembic.ini": "45ee4074a9a1958f4e339b5624f5e7b02bf8edd7e5f84f8f5f58168ef060ea32",
+        "backend/Dockerfile": "b13c111533349b09343d86244bb1786291dfcf3883939bc092eb4f48ea9a149b",
+        "backend/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "backend/app.py": "7e1aafacd3bea3b7d0954c92009c37a49f721a50525ed71acf64112b4092ae2c",
+        "backend/azure_sandboxes.py": "8a5de20ad9416ff8921a0fd1f2c3b295cc51f5c243eb1d45bd9963955f921377",
+        "backend/database.py": "09f3837e73a59527767a43726ffdf801515f760046bb1a4166623f8b7b58e8ca",
+        "backend/device_codes.py": "5c127275ce3a55c9df78fdfe85787a21d1fd4d90df5183e34188035f6ddfd881",
+        "backend/device_flow.py": "29fb47d3b3e0f5a07b36c11db36700ad57378bbba41a73dba6742181e738515e",
+        "backend/host_process.py": "7dc8bfbcb0b74c36aa98a8f6389423e08549d8d7dd7fc8c376061ad8e905cf2e",
+        "backend/models.py": "78f0d03bf9fc2d258a7fe1a2b4265e4e62cf917854826b1dc9224429be904505",
+        "backend/sandbox_host.py": "14d75dc840036548f1a85b4713e71e27cd94c8abb65b6db60c46965d39150c99",
+        "backend/service.py": "b6f50da22293a784273f09f20475075f5ff681b416c7145a23c630b9b995c759",
+        "backend/worker.py": "edaf3dc14f36325bd593b5e9ac6aec9f63dc93168a8fecc92221c3fe266711cb",
+        "compose.local-http.yaml": "d3c769fd1370b2c1399c3981c6ba942665248f39afb4797f31e9ac49104fb8cb",
+        "compose.pat-local.yaml": "e95b203702060db78a85b17ff1f81d665b50baa2e2900b385b808feca5d19b6b",
+        "compose.shared.yaml": "05260dd9f5dbc812aa02574c9d43b0b17a88a53f79b25cdfe98648ae749d360e",
+        "compose.worker.yaml": "a5e086a1c86ee0f187d674c0ff6e85b651fc348d2371413fdc49f84d54c4851f",
+        "docs/design/design-sandbox-operation-feedback.md": "8ea3da02db329bea30b0908cd4f7733aa4bdbe4c282ae137c55ce60180176d68",
+        "docs/requirements/req-sandbox-operation-feedback.md": "0df9c8620eb8fc8f5cb4a29b007094cd1bcbbff8507dd37589606f4d7ad80519",
+        "frontend/Dockerfile": "31cf68619a38c2a7db9a5b3b9361545da27b229b84c9cd3163f8b17fbb76457d",
+        "frontend/index.html": "434506fe83d007141dcc172679af42b82654bb7a25af6f924b4c49e402ad6ef2",
+        "frontend/nginx.conf": "6ea728fe13433559e6aada2a9dc639e9d2b71ad3c3df5678a893732d7081acb4",
+        "frontend/nginx.local-http.conf": "457339a18ff77c4e26eb7b83c466e42e869989e2203fa3550f8f841374ef34a6",
+        "frontend/package-lock.json": "4688474f38decfe15301b1a45059d931414df18f9b6bda5c8250bfb68f627826",
+        "frontend/package.json": "c8c692242e522a8749d130e074610e8c8640b80d07f82072ef627705d8ad40ba",
+        "frontend/src/i18n.js": "f33438c8dcd8e77a37a1719358c23bff7212394072529735e6e98bc309a88e39",
+        "frontend/src/main.jsx": "2f6a79e56f34530ff39b33002280d02d4db6361e290a8c84405da8c46e5c5a95",
+        "frontend/src/style.css": "bdf02bbfc6a15e80e28d76ab43cca8d216bb9abe6a4f067fc53d14281b0ca2a8",
+        "frontend/vite.config.js": "718aa8b10103309b63fd78935806eaeb3adb7e6246fb323b09053868ea6582a0",
+        "migrations/env.py": "1121061c2242cc34fead0fb2ffdec9e66dfb9441ef9ed5bf41bc058bf54f0bc4",
+        "migrations/versions/0001_initial.py": "695d2727261fd78881d27d419b09267bfd6747623f8508b5e1d8c1c3cb48205f",
+        "migrations/versions/0002_create_reconciliation.py": "e34ff42e5d1c46c06e6efc652aee795f2fedd3b8482cd785c311b2d54869f08d",
+        "migrations/versions/0003_device_activation.py": "caad377f16a40df5509ef053110793481875f6a328a780faf47ffd742e43ed1d",
+        "migrations/versions/0004_pat_credential.py": "d178174129abf393f283a3721d6af4207d733a5abd037583daaaa74f875d4023",
+        "requirements-test.txt": "c74121d4a8af58320b6af97b9ba416fbf2dc041cf1fed8a7e607ee7622b20134",
+        "requirements.txt": "0e8e710c535d39f47ccd6d504754ae509674c3e0bbbadfb823dbeb0fa3f4f340",
+        "tests/e2e/test_portal.py": "42642c78d1f0e2dce9e344f2522e6b052325e04b2162d8139df70582596b256b",
+        "tests/integration/test_live_portal.py": "3e2fe456b52ab6931f3a1f2742ec8a8f8684294270f51af9b76e69506ca10faf",
+        "tests/integration/test_mysql.py": "e4513855ba61b8926b557071db6d574fe39fba6b106e46e4e46b94ac2704d3c6",
+        "tests/test_api.py": "44c828c8dec6b796dea5bc14191aa3525f8c1820e52c0d178250855da41d15f3",
+        "tests/test_azure_sandboxes.py": "b9b3777b77327ba47d5a0a9a19d5288d9949e3956393de43953916eab2e88893",
+        "tests/test_device_flow.py": "3f9b74f856186a0c609bf7fbc52bf5a0cf2884f37f9f29e2286a7a0e4b2f6333",
+        "tests/test_host_process.py": "087f5d48ed89942b0fb213848703c277540bf738b68e2fdafe67147c998ba90c",
+        "tests/test_migrations.py": "34885a716ea8890fc5e771caf8053a2be6ca25b5b3dc4bd452bbe434c459ab3e",
+        "tests/test_resource_workflow.py": "f10a4318c987bace22962b80dad32250fad9c0fc7674a00f813c374a6684b7d6",
+        "tests/test_service.py": "cbaceb5bcf93afb041239438c5dd9cdbeb2aae9414b582ff5dbb88ece729523c",
+        "tests/test_worker.py": "1ce31850c50039c21af53790ff563aaca3a91f902db5d1e4f1ad097f9046877c"
+      }
+    }
+  }
+}

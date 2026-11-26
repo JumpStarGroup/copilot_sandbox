@@ -1,0 +1,111 @@
+{
+  "reads": [
+    {
+      "kind": "resources",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "created_only": [
+          "true"
+        ]
+      }
+    },
+    {
+      "kind": "applicants",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ]
+      }
+    },
+    {
+      "kind": "resources",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "created_only": [
+          "true"
+        ],
+        "sort_by": [
+          "readiness_status"
+        ],
+        "sort_order": [
+          "asc"
+        ]
+      }
+    },
+    {
+      "kind": "resources",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "0"
+        ],
+        "created_only": [
+          "true"
+        ],
+        "sort_by": [
+          "readiness_status"
+        ],
+        "sort_order": [
+          "desc"
+        ]
+      }
+    },
+    {
+      "kind": "resources",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "20"
+        ],
+        "created_only": [
+          "true"
+        ],
+        "sort_by": [
+          "readiness_status"
+        ],
+        "sort_order": [
+          "desc"
+        ]
+      }
+    },
+    {
+      "kind": "resources",
+      "query": {
+        "limit": [
+          "20"
+        ],
+        "offset": [
+          "40"
+        ],
+        "created_only": [
+          "true"
+        ],
+        "sort_by": [
+          "readiness_status"
+        ],
+        "sort_order": [
+          "desc"
+        ]
+      }
+    }
+  ],
+  "writes": [],
+  "faults": {}
+}

@@ -1,9 +1,9 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from cryptography.fernet import Fernet
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from backend.app import create_app
@@ -11,6 +11,17 @@ from backend.azure_sandboxes import AmbiguousOperationError
 from backend.device_flow import DeviceFlowStatus
 from backend.models import AuditEntry, Base, SandboxRequest, SandboxResource, User, utcnow
 from backend.worker import SandboxWorker
+
+
+# Independent expected business order for complete, cross-page result comparisons.
+QUERY_ORDERS = {
+    "status": ["pending", "approved", "rejected", "withdrawn"],
+    "sandbox_type": ["copilot", "vscode"],
+    "provisioning_status": ["awaiting_activation", "awaiting_delivery", "queued", "creating", "initializing",
+                            "awaiting_reauthorization", "needs_reconciliation", "failed", "completed"],
+    "lifecycle_status": ["starting", "running", "stopping", "stopped", "resuming", "disabled", "deleting", "deleted"],
+    "readiness_status": ["not_checked", "not_ready", "manual_verification_required", "ready"],
+}
 
 
 @pytest.fixture
@@ -751,3 +762,377 @@ def test_revoking_during_in_flight_operation_preserves_reconciliation_id(app, mo
         assert resource.operation_id == "operation-to-reconcile"
         assert resource.failed_operation_type == operation
         assert resource.operation_type is None
+
+
+@pytest.fixture
+def admin_query_data(app, client, monkeypatch):
+    login(client, monkeypatch, login="reviewer", github_id=100)
+    requests_expected, resources_expected = [], []
+    with Session(app.extensions["db_engine"], expire_on_commit=False) as db:
+        owners = [User(github_id=500 + index, login=name) for index, name in enumerate(
+            ["Middle", "target", "TARGET", "aaa-extreme", "zzz-extreme", "name_%", "nameXQ"]
+        )]
+        db.add_all(owners)
+        db.flush()
+        # 45 verified created resources, in 45 real approved applications, across three pages.
+        # Oldest extreme / target records deliberately live on default pages 2 and 3.
+        for index in range(45):
+            owner = owners[1 if index in (1, 24) else 3 if index == 0 else 4 if index == 2 else 2 if index == 3 else 0]
+            created = datetime(2026, 11, 1, tzinfo=timezone.utc) + timedelta(minutes=index // 2)
+            kind = "unrecognized" if index in (4, 25) else "copilot"
+            application = SandboxRequest(user_id=owner.id, purpose=f"query-{index}", status="approved",
+                                         sandbox_type=kind, created_at=created)
+            db.add(application)
+            db.flush()
+            delivery = "failed" if index in (1, 24) else QUERY_ORDERS["provisioning_status"][index % 9]
+            lifecycle = QUERY_ORDERS["lifecycle_status"][index % 8]
+            readiness = QUERY_ORDERS["readiness_status"][index % 4]
+            if index == 4:
+                delivery, lifecycle, readiness = "FAILED", "", "future_connection"
+            if index == 25:
+                lifecycle = "unknown"
+            resource = SandboxResource(
+                request_id=application.id, owner_user_id=owner.id, environment_name=f"query_env_{index}",
+                azure_sandbox_id=f"azure-query-{index}", device_auth_status="pat_ready",
+                provisioning_status=delivery, lifecycle_status=lifecycle, readiness_status=readiness,
+                failed_operation_type="initialize" if delivery == "failed" else None, created_at=created,
+            )
+            db.add(resource)
+            db.flush()
+            common = {"owner": owner.login, "owner_user_id": owner.id, "created_at": created.isoformat(),
+                      "sandbox_type": "unknown" if kind == "unrecognized" else kind}
+            requests_expected.append({"id": application.id, "status": "approved", **common})
+            resources_expected.append({
+                "id": resource.id, "request_id": application.id, **common,
+                "provisioning_status": delivery if delivery in QUERY_ORDERS["provisioning_status"] else "unknown",
+                "lifecycle_status": lifecycle if lifecycle in QUERY_ORDERS["lifecycle_status"] else "unknown",
+                "readiness_status": readiness if readiness in QUERY_ORDERS["readiness_status"] else "unknown",
+            })
+        extras = {}
+        for index, (name, status, resource_values) in enumerate([
+            ("pending", "pending", None), ("rejected", "rejected", None), ("withdrawn", "withdrawn", None),
+            ("unknown", "unexpected", None),
+            ("not_created", "approved", {}),
+            ("candidate", "approved", {"azure_sandbox_id": " \t\n\u3000", "reconciliation_candidate_id": "unverified"}),
+            ("unknown_create", "approved", {"provisioning_status": "needs_reconciliation", "failed_operation_type": "create",
+                                            "operation_id": "old-create-operation"}),
+            ("pat_unknown", "approved", {"provisioning_status": "needs_reconciliation", "failed_operation_type": "activate",
+                                        "operation_stage": "pat_credential_in_flight"}),
+            ("creating", "approved", {"operation_type": "activate", "operation_stage": "queued"}),
+        ]):
+            owner = owners[5 if index % 2 == 0 else 6]
+            created = datetime(2026, 11, 1, tzinfo=timezone.utc) + timedelta(minutes=45 + index)
+            application = SandboxRequest(user_id=owner.id, purpose=name, status=status, created_at=created)
+            db.add(application)
+            db.flush()
+            if resource_values is not None:
+                db.add(SandboxResource(request_id=application.id, owner_user_id=owner.id,
+                                       environment_name=f"extra_env_{index}", device_auth_status="not_started",
+                                       **resource_values))
+            extras[name] = application.id
+            requests_expected.append({"id": application.id, "owner": owner.login, "owner_user_id": owner.id,
+                                      "status": status if status in QUERY_ORDERS["status"] else "unknown",
+                                      "sandbox_type": "copilot", "created_at": created.isoformat()})
+        db.commit()
+    return {"requests": requests_expected, "resources": resources_expected, "extras": extras,
+            "owners": {owner.login: owner.id for owner in owners}}
+
+
+def query_pages(client, path, parameters=()):
+    collected = []
+    offset = 0
+    total = None
+    while True:
+        response = client.get(path, query_string=[*parameters, ("limit", 20), ("offset", offset)])
+        assert response.status_code == 200, response.json
+        assert isinstance(response.json, list)
+        assert response.headers["Cache-Control"] == "no-store"
+        count = int(response.headers["X-Total-Count"])
+        assert total is None or total == count
+        total = count
+        assert len(response.json) == min(20, max(total - offset, 0))
+        collected.extend(response.json)
+        if offset + 20 >= total:
+            break
+        offset += 20
+    assert len({row["id"] for row in collected}) == total
+    return collected
+
+
+def expected_query_order(rows, field, direction):
+    def key(row):
+        if field == "owner":
+            return (row["owner"].lower(), row["owner_user_id"])
+        if field == "created_at":
+            return datetime.fromisoformat(row["created_at"]).timestamp()
+        values = QUERY_ORDERS[field]
+        return values.index(row[field]) if row[field] in values else len(values)
+    ordered = sorted(rows, key=lambda row: row["id"], reverse=True)
+    ordered.sort(key=lambda row: row["created_at"], reverse=True)
+    known = [row for row in ordered if field not in QUERY_ORDERS or row[field] != "unknown"]
+    unknown = [row for row in ordered if field in QUERY_ORDERS and row[field] == "unknown"]
+    if field == "owner":
+        # User-ID tie-break is always ascending, including descending login order.
+        known.sort(key=lambda row: row["owner_user_id"])
+        known.sort(key=lambda row: row["owner"].lower(), reverse=direction == "desc")
+    else:
+        known.sort(key=key, reverse=direction == "desc")
+    return known + unknown
+
+
+@pytest.mark.parametrize("kind,field", [
+    ("requests", "owner"), ("requests", "status"), ("requests", "sandbox_type"), ("requests", "created_at"),
+    ("resources", "owner"), ("resources", "sandbox_type"), ("resources", "provisioning_status"),
+    ("resources", "lifecycle_status"), ("resources", "readiness_status"), ("resources", "created_at"),
+])
+@pytest.mark.parametrize("direction", ["asc", "desc"])
+def test_admin_query_global_sort_three_pages(client, admin_query_data, kind, field, direction):
+    parameters = [("sort_by", field), ("sort_order", direction)]
+    if kind == "resources":
+        parameters.append(("created_only", "true"))
+    actual = query_pages(client, f"/api/v1/admin/{kind}", parameters)
+    expected = admin_query_data[kind]
+    assert len(actual) == (54 if kind == "requests" else 45)
+    wanted = expected_query_order(expected, field, direction)
+    assert {row["id"] for row in actual} == {row["id"] for row in wanted}
+    assert [row["id"] for row in actual] == [row["id"] for row in wanted]
+    for row, expected_row in zip(actual, wanted):
+        for name in QUERY_ORDERS:
+            if name in expected_row:
+                assert row[name] == expected_row[name]
+
+
+def test_admin_query_filters_history_and_created_boundary(client, admin_query_data):
+    data = admin_query_data
+    all_requests = query_pages(client, "/api/v1/admin/requests")
+    assert len(all_requests) == 54
+    assert [row["id"] for row in all_requests] == sorted((row["id"] for row in all_requests), reverse=True)
+    by_purpose = {row["purpose"]: row for row in all_requests}
+    for name in ("rejected", "withdrawn", "pending", "unknown"):
+        assert by_purpose[name]["resource_id"] is None
+        assert by_purpose[name]["delivery_status"] is None
+        assert by_purpose[name]["sandbox_creation_status"] == "not_applicable"
+    for name, creation in [("not_created", "not_created"), ("candidate", "not_created"),
+                           ("unknown_create", "unknown"), ("pat_unknown", "not_created"), ("creating", "creating")]:
+        row = by_purpose[name]
+        assert row["sandbox_creation_status"] == creation
+        detail = client.get(f"/api/v1/resources/{row['resource_id']}")
+        assert detail.status_code == 200
+        assert detail.json["id"] == row["resource_id"]
+    created = query_pages(client, "/api/v1/admin/resources", [("created_only", "true")])
+    assert len(created) == 45
+    assert {row["id"] for row in created} == {row["id"] for row in data["resources"]}
+    assert any(row["lifecycle_status"] == "deleted" for row in created)
+    assert any(row["provisioning_status"] == "failed" and row["failed_operation_type"] == "initialize" for row in created)
+    assert len(query_pages(client, "/api/v1/admin/resources")) == 50  # old platform-resource default
+    assert len(query_pages(client, "/api/v1/admin/resources", [("created_only", "false")])) == 50
+    assert len(query_pages(client, "/api/admin/requests")) == 54
+    for path in ("/api/v1/admin/requests", "/api/v1/admin/resources"):
+        assert query_pages(client, path, [("sandbox_type", "vscode")]) == []
+        assert query_pages(client, path, [("owner_user_id", "999999")]) == []
+    exact = query_pages(client, "/api/v1/admin/resources", [("created_only", "true"), ("owner_user_id", data["owners"]["target"]),
+                        ("provisioning_status", "failed"), ("provisioning_status", "completed"),
+                        ("provisioning_status", "failed"), ("sandbox_type", "copilot")])
+    wanted = [row for row in data["resources"] if row["owner_user_id"] == data["owners"]["target"]]
+    assert {row["id"] for row in exact} == {row["id"] for row in wanted}
+    assert len(exact) == 2  # on default pages 2 and 3; not the similarly named TARGET owner
+    pending = query_pages(client, "/api/v1/admin/requests", [("status", "pending")])
+    assert [row["id"] for row in pending] == [data["extras"]["pending"]]
+    history = query_pages(client, "/api/v1/admin/requests", [("status", "rejected"), ("status", "withdrawn")])
+    assert {row["id"] for row in history} == {data["extras"]["rejected"], data["extras"]["withdrawn"]}
+    for field in ("provisioning_status", "lifecycle_status", "readiness_status", "sandbox_type"):
+        for value in [*QUERY_ORDERS[field], "unknown"]:
+            actual = query_pages(client, "/api/v1/admin/resources", [("created_only", "true"), (field, value)])
+            assert {row["id"] for row in actual} == {row["id"] for row in data["resources"] if row[field] == value}
+    for field in ("status", "sandbox_type"):
+        for value in [*QUERY_ORDERS[field], "unknown"]:
+            actual = query_pages(client, "/api/v1/admin/requests", [(field, value)])
+            assert {row["id"] for row in actual} == {row["id"] for row in all_requests if row[field] == value}
+
+
+def test_admin_applicants_independent_paged_literal_and_stable_id(app, client, admin_query_data):
+    candidates = query_pages(client, "/api/v1/admin/applicants", [("q", " tArGeT ")])
+    assert {row["id"] for row in candidates} == {admin_query_data["owners"]["target"], admin_query_data["owners"]["TARGET"]}
+    assert [row["id"] for row in candidates] == sorted(row["id"] for row in candidates)
+    literal = query_pages(client, "/api/v1/admin/applicants", [("q", "_%")])
+    assert [row["login"] for row in literal] == ["name_%"]
+    target_id = admin_query_data["owners"]["target"]
+    with Session(app.extensions["db_engine"]) as db:
+        db.get(User, target_id).login = "renamed"
+        # More than one candidate page, each with genuine application records.
+        for index in range(45):
+            owner = User(github_id=1000 + index, login=f"candidate-{index:02}")
+            db.add(owner)
+            db.flush()
+            db.add(SandboxRequest(user_id=owner.id, purpose="candidate history"))
+        db.add(User(github_id=2000, login="candidate-no-record"))
+        db.commit()
+    candidates = query_pages(client, "/api/v1/admin/applicants", [("q", "candidate-")])
+    assert [row["login"] for row in candidates] == [f"candidate-{index:02}" for index in range(45)]
+    exact = query_pages(client, "/api/v1/admin/requests", [("owner_user_id", target_id)])
+    assert len(exact) == 2
+    assert all(row["owner"] == "renamed" and row["owner_user_id"] == target_id for row in exact)
+    resource = admin_query_data["resources"][0]
+    located = query_pages(client, "/api/v1/admin/resources", [("created_only", "true"), ("resource_id", resource["id"])])
+    assert [row["id"] for row in located] == [resource["id"]]
+    request_rows = query_pages(client, "/api/v1/admin/requests", [("request_id", resource["request_id"])])
+    assert [row["id"] for row in request_rows] == [resource["request_id"]]
+    assert query_pages(client, "/api/v1/admin/resources", [("resource_id", "00000000-0000-0000-0000-000000000001")]) == []
+
+
+@pytest.mark.parametrize("path,query", [
+    ("requests", "q=owner"), ("requests", "status="), ("requests", "status=not-real"),
+    ("requests", "status=pending&status=no"), ("requests", "owner_user_id=0"), ("requests", "request_id=-1"),
+    ("requests", "owner_user_id=1&owner_user_id=2"), ("requests", "limit=1&limit=2"),
+    ("requests", "limit=101"), ("requests", "limit=0"), ("requests", "offset=-1"), ("requests", "offset=1.1"),
+    ("requests", "sort_by=status"), ("requests", "sort_order=asc"), ("requests", "sort_by=status&sort_order=up"),
+    ("requests", "sort_by=delivery_status&sort_order=asc"), ("requests", "sandbox_type=other"),
+    ("resources", "created_only=1"), ("resources", "created_only=true&created_only=false"),
+    ("resources", "resource_id=bad"), ("resources", "lifecycle_status=not-real"),
+    ("resources", "readiness_status="), ("resources", "sort_by=status&sort_order=asc"),
+    ("resources", "sort_by=created_at&sort_order=asc&sort_order=desc"),
+    ("applicants", "q="), ("applicants", "q=a&q=b"), ("applicants", "q=" + "a" * 256),
+    ("applicants", "owner_user_id=1"), ("applicants", "sort_by=owner&sort_order=asc"),
+])
+def test_admin_query_rejects_invalid_parameters(client, monkeypatch, path, query):
+    login(client, monkeypatch, login="reviewer", github_id=100)
+    response = client.get(f"/api/v1/admin/{path}?{query}")
+    assert response.status_code == 400
+    assert response.json["error"] == "invalid_request"
+
+
+@pytest.mark.parametrize("path", ["requests", "resources", "applicants"])
+def test_admin_query_auth_precedes_parameter_validation(client, monkeypatch, path):
+    url = f"/api/v1/admin/{path}?unexpected=bad"
+    assert client.get(url).status_code == 401
+    login(client, monkeypatch)
+    assert client.get(url).status_code == 403
+
+
+def test_admin_query_reads_are_bounded_and_have_no_write_side_effects(app, client, admin_query_data):
+    statements = []
+    engine = app.extensions["db_engine"]
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        for path in ("requests", "resources", "applicants"):
+            statements.clear()
+            response = client.get(f"/api/v1/admin/{path}?limit=20")
+            assert response.status_code == 200
+            assert len(response.json) > 0
+            # The fixture's Session may already hold the authenticated user in its identity map.
+            # Always exactly one full COUNT and one eager-loaded page, at most one auth read.
+            reads = [statement for statement in statements if statement.lstrip().upper() != "BEGIN"]
+            assert 2 <= len(reads) <= 3
+            assert sum("count(*)" in statement for statement in statements) == 1
+            assert sum("LIMIT" in statement for statement in statements) == 1
+            assert all(statement.lstrip().upper().startswith("SELECT") for statement in reads)
+            assert sum(statement.lstrip().upper() == "BEGIN" for statement in statements) <= 1
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+
+def test_admin_query_legacy_effective_display_and_no_internal_ids_for_applicant(app, client, monkeypatch):
+    login(client, monkeypatch)
+    frozen = datetime(2026, 11, 26, 4, 0, tzinfo=timezone.utc)
+    with Session(app.extensions["db_engine"], expire_on_commit=False) as db:
+        owner = db.scalar(select(User).where(User.login == "owner"))
+        owner.copilot_authorized = True
+        owner.copilot_token_expires_at = frozen
+        application = SandboxRequest(user_id=owner.id, purpose="legacy", status="approved")
+        db.add(application)
+        db.flush()
+        resource = SandboxResource(request_id=application.id, owner_user_id=owner.id, environment_name="legacy_env",
+                                   azure_sandbox_id="legacy-azure", provisioning_status="completed", lifecycle_status="running",
+                                   readiness_status="ready", device_auth_status="legacy")
+        db.add(resource)
+        db.commit()
+        resource_id, request_id = resource.id, application.id
+    assert "owner_user_id" not in client.get("/api/v1/requests").json[0]
+    assert "owner_user_id" not in client.get("/api/v1/resources").json[0]
+    login(client, monkeypatch, login="reviewer", github_id=100)
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen
+    monkeypatch.setattr("backend.app.datetime", FrozenDatetime)
+    monkeypatch.setattr("backend.service.utcnow", lambda: pytest.fail("Administrator read must capture time once"))
+    expired = query_pages(client, "/api/v1/admin/resources", [("created_only", "true"),
+                          ("provisioning_status", "awaiting_reauthorization"), ("readiness_status", "not_ready"),
+                          ("lifecycle_status", "running")])
+    assert [row["id"] for row in expired] == [resource_id]
+    assert expired[0]["raw_provisioning_status"] == "completed"
+    assert expired[0]["raw_readiness_status"] == "ready"
+    application = query_pages(client, "/api/v1/admin/requests", [("request_id", request_id)])[0]
+    assert application["delivery_status"] == expired[0]["provisioning_status"]
+    assert application["delivery_message"] == expired[0]["user_error_message"] == "Copilot reauthorization is required."
+    assert query_pages(client, "/api/v1/admin/resources", [("provisioning_status", "completed")]) == []
+    with Session(app.extensions["db_engine"]) as db:
+        resource = db.get(SandboxResource, resource_id)
+        assert (resource.provisioning_status, resource.readiness_status) == ("completed", "ready")
+
+
+def test_admin_pending_decision_last_page_and_history_retained(app, client, monkeypatch):
+    me = login(client, monkeypatch, login="reviewer", github_id=100)
+    with Session(app.extensions["db_engine"], expire_on_commit=False) as db:
+        owner = User(github_id=300, login="queue-owner")
+        db.add(owner)
+        db.flush()
+        applications = [SandboxRequest(user_id=owner.id, purpose=f"pending-{index}") for index in range(21)]
+        db.add_all(applications)
+        db.commit()
+        oldest_id = applications[0].id
+    last = client.get("/api/v1/admin/requests?status=pending&limit=20&offset=20")
+    assert int(last.headers["X-Total-Count"]) == 21
+    assert [row["id"] for row in last.json] == [oldest_id]
+    decision_path = f"/api/v1/admin/requests/{oldest_id}/decision"
+    response = client.post(decision_path, headers={"X-CSRF-Token": me["csrf"]}, json={"decision": "approve"})
+    assert response.status_code == 200
+    overflow = client.get("/api/v1/admin/requests?status=pending&limit=20&offset=20")
+    assert overflow.json == []
+    assert int(overflow.headers["X-Total-Count"]) == 20
+    queue = query_pages(client, "/api/v1/admin/requests", [("status", "pending")])
+    assert oldest_id not in {row["id"] for row in queue}
+    assert client.post(decision_path, headers={"X-CSRF-Token": me["csrf"]},
+                       json={"decision": "reject", "reason": "late"}).status_code == 409
+    history = query_pages(client, "/api/v1/admin/requests", [("request_id", oldest_id)])
+    assert history[0]["status"] == "approved"
+    assert history[0]["sandbox_creation_status"] == "not_created"
+    assert query_pages(client, "/api/v1/admin/resources", [("created_only", "true")]) == []
+
+
+def test_admin_count_and_page_share_read_snapshot_during_concurrent_change(app, client, monkeypatch):
+    engine = app.extensions["db_engine"]
+    # This fixture owns only its tmp_path SQLite file; WAL permits a concurrent writer.
+    with engine.connect() as connection:
+        connection.exec_driver_sql("PRAGMA journal_mode=WAL")
+    login(client, monkeypatch, login="reviewer", github_id=100)
+    with Session(engine, expire_on_commit=False) as db:
+        owner = User(github_id=300, login="snapshot-owner")
+        db.add(owner)
+        db.flush()
+        application = SandboxRequest(user_id=owner.id, purpose="snapshot")
+        db.add(application)
+        db.commit()
+        application_id = application.id
+    changed = False
+    def change_after_count(_connection, _cursor, statement, _parameters, _context, _many):
+        nonlocal changed
+        if "count(*)" in statement and not changed:
+            changed = True
+            with Session(engine) as writer:
+                writer.get(SandboxRequest, application_id).status = "withdrawn"
+                writer.commit()
+    event.listen(engine, "after_cursor_execute", change_after_count)
+    try:
+        response = client.get("/api/v1/admin/requests?status=pending")
+        assert changed
+        assert response.status_code == 200
+        assert int(response.headers["X-Total-Count"]) == 1
+        assert [row["id"] for row in response.json] == [application_id]
+        assert response.json[0]["status"] == "pending"
+    finally:
+        event.remove(engine, "after_cursor_execute", change_after_count)
+    with Session(engine) as db:
+        assert db.get(SandboxRequest, application_id).status == "withdrawn"

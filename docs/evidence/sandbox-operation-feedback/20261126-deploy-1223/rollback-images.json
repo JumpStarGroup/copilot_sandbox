@@ -1,0 +1,12 @@
+{
+  "api": {
+    "image_id": "sha256:7d98d2b38b8b1ef6a0ae39043986d646e95dbc498c2aa63472c171e1b2d68907",
+    "local_tag": "copilot_sandbox-api:rollback-20261126-deploy-1223",
+    "verified": true
+  },
+  "web": {
+    "image_id": "sha256:c4736105e29d56b843102ecb91ce931a598fd8589ed2d06e7638994401d303af",
+    "local_tag": "copilot_sandbox-web:rollback-20261126-deploy-1223",
+    "verified": true
+  }
+}

@@ -1,7 +1,7 @@
 import re
 from datetime import timezone
 
-from sqlalchemy import and_, exists, func, or_, select, update
+from sqlalchemy import LargeBinary, and_, case, cast, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -41,7 +41,7 @@ def propose_environment_name(session: Session, login: str) -> str:
     return name
 
 
-def has_valid_authorization(user: User) -> bool:
+def has_valid_authorization(user: User, now=None) -> bool:
     if not user.copilot_authorized:
         return False
     expires_at = user.copilot_token_expires_at
@@ -49,29 +49,88 @@ def has_valid_authorization(user: User) -> bool:
         return True
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
-    return expires_at > utcnow()
+    return expires_at > (now if now is not None else utcnow())
 
 
-def owner_authorization_is_valid():
+def owner_authorization_is_valid(now=None):
     return exists().where(
         User.id == SandboxResource.owner_user_id,
         User.copilot_auth_status == "valid",
         User.copilot_subject_id == User.github_id,
-        or_(User.copilot_token_expires_at.is_(None), User.copilot_token_expires_at > utcnow()),
-    )
+        or_(User.copilot_token_expires_at.is_(None), User.copilot_token_expires_at > (now if now is not None else utcnow())),
+    ).correlate(SandboxResource)
 
 
-def resource_authorization_is_valid():
+def resource_authorization_is_valid(now=None):
     return or_(
         SandboxResource.device_auth_status.in_(("authorized", "pat_ready")),
-        and_(SandboxResource.device_auth_status == "legacy", owner_authorization_is_valid()),
+        and_(SandboxResource.device_auth_status == "legacy", owner_authorization_is_valid(now)),
     )
 
 
-def has_resource_authorization(resource: SandboxResource) -> bool:
+def has_resource_authorization(resource: SandboxResource, now=None) -> bool:
     if resource.device_auth_status == "legacy":
-        return has_valid_authorization(resource.owner)
+        return has_valid_authorization(resource.owner, now)
     return resource.device_auth_status in ("authorized", "pat_ready")
+
+
+# Query order is independent of translated labels and is not a state machine.
+ADMIN_STATUS_ORDER = {
+    "status": ("pending", "approved", "rejected", "withdrawn"),
+    "sandbox_type": ("copilot", "vscode"),
+    "provisioning_status": (
+        "awaiting_activation", "awaiting_delivery", "queued", "creating", "initializing",
+        "awaiting_reauthorization", "needs_reconciliation", "failed", "completed",
+    ),
+    "lifecycle_status": ("starting", "running", "stopping", "stopped", "resuming", "disabled", "deleting", "deleted"),
+    "readiness_status": ("not_checked", "not_ready", "manual_verification_required", "ready"),
+}
+
+
+def admin_status_bucket(expression, field):
+    # Do not let MySQL's default case-insensitive collation recognize malformed codes.
+    return case((cast(expression, LargeBinary).in_([value.encode("ascii") for value in ADMIN_STATUS_ORDER[field]]),
+                 expression), else_="unknown")
+
+
+def nonblank_query_value(expression):
+    # SQL TRIM alone ignores tabs/newlines and Unicode whitespace on both supported databases.
+    stripped = expression
+    for character in "\t\n\v\f\r\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000":
+        stripped = func.replace(stripped, character, "")
+    return and_(expression.is_not(None), func.length(func.trim(stripped)) > 0)
+
+
+def admin_resource_projection(now):
+    valid = resource_authorization_is_valid(now)
+    delivery = case(
+        (and_(cast(SandboxResource.provisioning_status, LargeBinary) == b"completed", ~valid), "awaiting_reauthorization"),
+        else_=SandboxResource.provisioning_status,
+    )
+    readiness = case((valid, SandboxResource.readiness_status), else_="not_ready")
+    return {
+        "provisioning_status": admin_status_bucket(delivery, "provisioning_status"),
+        "lifecycle_status": admin_status_bucket(SandboxResource.lifecycle_status, "lifecycle_status"),
+        "readiness_status": admin_status_bucket(readiness, "readiness_status"),
+        "sandbox_type": admin_status_bucket(SandboxRequest.sandbox_type, "sandbox_type"),
+    }
+
+
+def sandbox_creation_status(resource):
+    if resource is None:
+        return "not_applicable"
+    if resource.azure_sandbox_id and resource.azure_sandbox_id.strip():
+        return "deleted" if resource.lifecycle_status == "deleted" else "created"
+    if (
+        resource.operation_type == "reconcile_create"
+        or (resource.provisioning_status == "needs_reconciliation" and resource.failed_operation_type == "create")
+    ):
+        return "unknown"
+    if resource.operation_type == "create" or (
+        resource.operation_type == "activate" and resource.operation_stage in ("queued", "create_in_flight")
+    ):
+        return "creating"
+    return "not_created"
 
 
 def audit(

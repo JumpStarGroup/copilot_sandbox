@@ -1,0 +1,4 @@
+FROM copilot_sandbox-api:base-20261126-deploy-offline-retry
+COPY backend /app/backend
+COPY migrations /app/migrations
+COPY alembic.ini /app/alembic.ini

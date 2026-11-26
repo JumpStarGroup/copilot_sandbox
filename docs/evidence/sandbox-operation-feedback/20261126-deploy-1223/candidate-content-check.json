@@ -1,0 +1,331 @@
+{
+  "owned_blobs": {
+    "README.md": {
+      "expected_blob": "24b691ca7dede5e22ddbb3a873fd64fd88033ccd",
+      "current_blob": "24b691ca7dede5e22ddbb3a873fd64fd88033ccd",
+      "matches_previous": true
+    },
+    "backend/app.py": {
+      "expected_blob": "21ffbff4e2036285a57549fbc80ac5687b5abc27",
+      "current_blob": "21ffbff4e2036285a57549fbc80ac5687b5abc27",
+      "matches_previous": true
+    },
+    "backend/service.py": {
+      "expected_blob": "78603a509e97f919a5cbca0916625c480f9e195c",
+      "current_blob": "78603a509e97f919a5cbca0916625c480f9e195c",
+      "matches_previous": true
+    },
+    "frontend/src/main.jsx": {
+      "expected_blob": "1a30c5ef6e0077631187537d6d5da749f7cfa89d",
+      "current_blob": "1a30c5ef6e0077631187537d6d5da749f7cfa89d",
+      "matches_previous": true
+    },
+    "frontend/src/i18n.js": {
+      "expected_blob": "8a67229204d731aecfd119f21f8b2bf68128f095",
+      "current_blob": "8a67229204d731aecfd119f21f8b2bf68128f095",
+      "matches_previous": true
+    },
+    "frontend/src/style.css": {
+      "expected_blob": "86eba0fff63f16e836cc588f1692fb05cb4e3587",
+      "current_blob": "86eba0fff63f16e836cc588f1692fb05cb4e3587",
+      "matches_previous": true
+    },
+    "tests/test_api.py": {
+      "expected_blob": "b27fbf9d684ab608e7b09bfd894332c99332fe77",
+      "current_blob": "b27fbf9d684ab608e7b09bfd894332c99332fe77",
+      "matches_previous": true
+    },
+    "tests/test_service.py": {
+      "expected_blob": "6ae4628a18693fcb680d1f021a4f0e382e921174",
+      "current_blob": "6ae4628a18693fcb680d1f021a4f0e382e921174",
+      "matches_previous": true
+    },
+    "docs/development/dev-sandbox-operation-feedback.md": {
+      "expected_blob": "7f2477c63000f4f208426e2bae315e56013fb469",
+      "current_blob": "57d12bf9f53f802b8bafcc5da5ce891e8a31e289",
+      "matches_previous": false
+    }
+  },
+  "protected_blobs": {
+    "backend/models.py": {
+      "expected_blob": "fe16d471f8a4f6525d17f2ff567a56afb079ec4d",
+      "current_blob": "fe16d471f8a4f6525d17f2ff567a56afb079ec4d",
+      "matches_previous": true
+    },
+    "backend/worker.py": {
+      "expected_blob": "457c69f1eafcb8ba29e43d8753a314cbed6850ed",
+      "current_blob": "457c69f1eafcb8ba29e43d8753a314cbed6850ed",
+      "matches_previous": true
+    },
+    "frontend/package.json": {
+      "expected_blob": "a848cb3291105be9ea39276202cc8416b3b6b5c6",
+      "current_blob": "a848cb3291105be9ea39276202cc8416b3b6b5c6",
+      "matches_previous": true
+    },
+    "frontend/package-lock.json": {
+      "expected_blob": "d41a1412ced4121faa655f17ba8c64bb7ecd4faa",
+      "current_blob": "d41a1412ced4121faa655f17ba8c64bb7ecd4faa",
+      "matches_previous": true
+    },
+    "docs/requirements/req-sandbox-operation-feedback.md": {
+      "expected_blob": "0ee17cd74499752a2ec9cd1d2d3d526330eac955",
+      "current_blob": "0ee17cd74499752a2ec9cd1d2d3d526330eac955",
+      "matches_previous": true
+    },
+    "docs/design/design-sandbox-operation-feedback.md": {
+      "expected_blob": "f6bb50dc4e36de0c9dfa504d365ef85de3033dee",
+      "current_blob": "f8e9bbe1200bd638fba67d878b055945b4716d5f",
+      "matches_previous": false
+    },
+    "tests/e2e/test_portal.py": {
+      "expected_blob": "fdae1080413c28e6503810c8b35f23bd3b7331a2",
+      "current_blob": "fdae1080413c28e6503810c8b35f23bd3b7331a2",
+      "matches_previous": true
+    },
+    ".github/agents/role-architect.agent.md": {
+      "expected_blob": "0ab965a9e6f21a1a071d38d57e328210e4276501",
+      "current_blob": "0ab965a9e6f21a1a071d38d57e328210e4276501",
+      "matches_previous": true
+    },
+    ".github/agents/role-developer.agent.md": {
+      "expected_blob": "7a2bd85121405e996f4f37d09b5b7c3ce8f67d7f",
+      "current_blob": "7a2bd85121405e996f4f37d09b5b7c3ce8f67d7f",
+      "matches_previous": true
+    },
+    ".github/agents/role-development-readiness-reviewer.agent.md": {
+      "expected_blob": "49f222c7b7d8377330f8e994c1e4890973836c00",
+      "current_blob": "49f222c7b7d8377330f8e994c1e4890973836c00",
+      "matches_previous": true
+    },
+    ".github/agents/role-planner.agent.md": {
+      "expected_blob": "c613265fb432e9f0b368ba9b3e0e544532393993",
+      "current_blob": "c613265fb432e9f0b368ba9b3e0e544532393993",
+      "matches_previous": true
+    },
+    ".github/agents/role-pm.agent.md": {
+      "expected_blob": "4e1ff3ab0f5151f716a967c3029b78b428581af0",
+      "current_blob": "4e1ff3ab0f5151f716a967c3029b78b428581af0",
+      "matches_previous": true
+    },
+    ".github/agents/SDLCRole_Architect.agent.md": {
+      "expected_blob": "ec119dae485ec1c8f0f33cb2d6cb535c1fdb577d",
+      "current_blob": "ec119dae485ec1c8f0f33cb2d6cb535c1fdb577d",
+      "matches_previous": true
+    },
+    ".github/agents/SDLCRole_Dev.agent.md": {
+      "expected_blob": "a1c023e6519bec86b41d8c1127324a2708513f83",
+      "current_blob": "a1c023e6519bec86b41d8c1127324a2708513f83",
+      "matches_previous": true
+    },
+    ".github/agents/SDLCRole_PM.agent.md": {
+      "expected_blob": "80fe9a6cad51bafc991a64cab2875b37f105c682",
+      "current_blob": "80fe9a6cad51bafc991a64cab2875b37f105c682",
+      "matches_previous": true
+    },
+    ".github/agents/SDLCRole_Test.agent.md": {
+      "expected_blob": "7767447899ae24e722ca224ffde9790852f622b7",
+      "current_blob": "7767447899ae24e722ca224ffde9790852f622b7",
+      "matches_previous": true
+    },
+    "migrations/env.py": {
+      "expected_blob": "50306be8f7e7433c9d37f8822c3f9cb581e62e7c",
+      "current_blob": "50306be8f7e7433c9d37f8822c3f9cb581e62e7c",
+      "matches_previous": true
+    },
+    "migrations/versions/0001_initial.py": {
+      "expected_blob": "f99e94d226bab82ab51b8cfa86bf836b5e84c7f4",
+      "current_blob": "f99e94d226bab82ab51b8cfa86bf836b5e84c7f4",
+      "matches_previous": true
+    },
+    "migrations/versions/0002_create_reconciliation.py": {
+      "expected_blob": "c85d7c1713f8e17e4b94d050da435a0998751bd5",
+      "current_blob": "c85d7c1713f8e17e4b94d050da435a0998751bd5",
+      "matches_previous": true
+    },
+    "migrations/versions/0003_device_activation.py": {
+      "expected_blob": "bd8674ae14d87458a5f8a559306c1469ad2c12d9",
+      "current_blob": "bd8674ae14d87458a5f8a559306c1469ad2c12d9",
+      "matches_previous": true
+    },
+    "migrations/versions/0004_pat_credential.py": {
+      "expected_blob": "76eb48729188724732af30afab1bc11867122db3",
+      "current_blob": "76eb48729188724732af30afab1bc11867122db3",
+      "matches_previous": true
+    },
+    ".dockerignore": {
+      "expected_blob": "8c1aea68e0c999bc85317be3256649823e3f055d",
+      "current_blob": "8c1aea68e0c999bc85317be3256649823e3f055d",
+      "matches_previous": true
+    },
+    ".env.example": {
+      "expected_blob": "f3d41aaab46190a4311cb079e27e00829b890f7a",
+      "current_blob": "f3d41aaab46190a4311cb079e27e00829b890f7a",
+      "matches_previous": true
+    },
+    ".gitignore": {
+      "expected_blob": "24aa58c35a495bff059f8c5dbb26b175e3d3d399",
+      "current_blob": "24aa58c35a495bff059f8c5dbb26b175e3d3d399",
+      "matches_previous": true
+    },
+    "alembic.ini": {
+      "expected_blob": "400d2827c70fdc0a35b5f13e2a0825668d996ef4",
+      "current_blob": "400d2827c70fdc0a35b5f13e2a0825668d996ef4",
+      "matches_previous": true
+    },
+    "backend/Dockerfile": {
+      "expected_blob": "f393f444fb8d49d3c3287dfc8e1777ab9716fd24",
+      "current_blob": "f393f444fb8d49d3c3287dfc8e1777ab9716fd24",
+      "matches_previous": true
+    },
+    "backend/__init__.py": {
+      "expected_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "current_blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "matches_previous": true
+    },
+    "backend/azure_sandboxes.py": {
+      "expected_blob": "24673ac4a3a8e4b0dffd571fbe4d88bf30a02344",
+      "current_blob": "24673ac4a3a8e4b0dffd571fbe4d88bf30a02344",
+      "matches_previous": true
+    },
+    "backend/database.py": {
+      "expected_blob": "1c365578d398bfca3301ab18e0271007b0ec2fe2",
+      "current_blob": "1c365578d398bfca3301ab18e0271007b0ec2fe2",
+      "matches_previous": true
+    },
+    "backend/device_codes.py": {
+      "expected_blob": "a3db72c3ea5fc91fbac9369075e66da2a31f654e",
+      "current_blob": "a3db72c3ea5fc91fbac9369075e66da2a31f654e",
+      "matches_previous": true
+    },
+    "backend/device_flow.py": {
+      "expected_blob": "f8284fa319e7d7d1d119c98b498e264183f6dc55",
+      "current_blob": "f8284fa319e7d7d1d119c98b498e264183f6dc55",
+      "matches_previous": true
+    },
+    "backend/host_process.py": {
+      "expected_blob": "ce2088ae3fd4cb8e3fe19e369db57e881af3c5d7",
+      "current_blob": "ce2088ae3fd4cb8e3fe19e369db57e881af3c5d7",
+      "matches_previous": true
+    },
+    "backend/sandbox_host.py": {
+      "expected_blob": "a04247374373903e6680ab10e986e1c95aec8c3c",
+      "current_blob": "a04247374373903e6680ab10e986e1c95aec8c3c",
+      "matches_previous": true
+    },
+    "compose.local-http.yaml": {
+      "expected_blob": "d31668c769273e0ee0d748a868545782b5a7f592",
+      "current_blob": "d31668c769273e0ee0d748a868545782b5a7f592",
+      "matches_previous": true
+    },
+    "compose.pat-local.yaml": {
+      "expected_blob": "70035a451f3b0d5881703da507ca295433169a1d",
+      "current_blob": "70035a451f3b0d5881703da507ca295433169a1d",
+      "matches_previous": true
+    },
+    "compose.shared.yaml": {
+      "expected_blob": "a659565d3e939e37ce9af0145f4db51b0ff5fb3b",
+      "current_blob": "a659565d3e939e37ce9af0145f4db51b0ff5fb3b",
+      "matches_previous": true
+    },
+    "compose.worker.yaml": {
+      "expected_blob": "3a2b2513e31598a7c53dbe564e80c413cd24eff2",
+      "current_blob": "3a2b2513e31598a7c53dbe564e80c413cd24eff2",
+      "matches_previous": true
+    },
+    "compose.yaml": {
+      "expected_blob": "3622129881332fe9dcab9b7822027a709af9a083",
+      "current_blob": "3622129881332fe9dcab9b7822027a709af9a083",
+      "matches_previous": true
+    },
+    "docs/aca-copilot-sandbox-test-2026-11-22.md": {
+      "expected_blob": "5b7f9086236de3a05806aa836f783c7eebbc3c62",
+      "current_blob": "5b7f9086236de3a05806aa836f783c7eebbc3c62",
+      "matches_previous": true
+    },
+    "docs/design.md": {
+      "expected_blob": "bf9f8223dcc43318ade7d9fae95b7e7290266e3a",
+      "current_blob": "bf9f8223dcc43318ade7d9fae95b7e7290266e3a",
+      "matches_previous": true
+    },
+    "docs/plan.md": {
+      "expected_blob": "94a19266a8692bb54b074e0206b9024ecc23c2e9",
+      "current_blob": "94a19266a8692bb54b074e0206b9024ecc23c2e9",
+      "matches_previous": true
+    },
+    "frontend/Dockerfile": {
+      "expected_blob": "6545f485f55b790099bb7de855a9e09e9b205a11",
+      "current_blob": "6545f485f55b790099bb7de855a9e09e9b205a11",
+      "matches_previous": true
+    },
+    "frontend/index.html": {
+      "expected_blob": "77e8f2c27fc7486510fdd102e7218a17be3f1d06",
+      "current_blob": "77e8f2c27fc7486510fdd102e7218a17be3f1d06",
+      "matches_previous": true
+    },
+    "frontend/nginx.conf": {
+      "expected_blob": "073c3c58481e26e5236c4f38916a4166fb6bffb9",
+      "current_blob": "073c3c58481e26e5236c4f38916a4166fb6bffb9",
+      "matches_previous": true
+    },
+    "frontend/nginx.local-http.conf": {
+      "expected_blob": "62d6402f66a32dd0055fdb186f823f7a025b0c23",
+      "current_blob": "62d6402f66a32dd0055fdb186f823f7a025b0c23",
+      "matches_previous": true
+    },
+    "frontend/vite.config.js": {
+      "expected_blob": "969c6d3a29a1d3d1f1456a799be99a12a4a48f64",
+      "current_blob": "969c6d3a29a1d3d1f1456a799be99a12a4a48f64",
+      "matches_previous": true
+    },
+    "requirements-test.txt": {
+      "expected_blob": "99974a04f9d933e45e8c9c8ce8e0884bac38f0e2",
+      "current_blob": "99974a04f9d933e45e8c9c8ce8e0884bac38f0e2",
+      "matches_previous": true
+    },
+    "requirements.txt": {
+      "expected_blob": "cc0c89550547ce47cc7b0ffa294ddfc2d89e273d",
+      "current_blob": "cc0c89550547ce47cc7b0ffa294ddfc2d89e273d",
+      "matches_previous": true
+    },
+    "tests/integration/test_live_portal.py": {
+      "expected_blob": "ea66970a2ec4374d052369690bd1bbab50de3451",
+      "current_blob": "ea66970a2ec4374d052369690bd1bbab50de3451",
+      "matches_previous": true
+    },
+    "tests/integration/test_mysql.py": {
+      "expected_blob": "366cee16f8bd4c4db201077e54e183895781bf3b",
+      "current_blob": "366cee16f8bd4c4db201077e54e183895781bf3b",
+      "matches_previous": true
+    },
+    "tests/test_azure_sandboxes.py": {
+      "expected_blob": "be568e60a2ef25857d1159194ce9984c89ec9a6d",
+      "current_blob": "be568e60a2ef25857d1159194ce9984c89ec9a6d",
+      "matches_previous": true
+    },
+    "tests/test_device_flow.py": {
+      "expected_blob": "ff2e4d65198d595d63d839418010a96edc06e56d",
+      "current_blob": "ff2e4d65198d595d63d839418010a96edc06e56d",
+      "matches_previous": true
+    },
+    "tests/test_host_process.py": {
+      "expected_blob": "31bf18d8af700c6ba5bb55bd77d08b65c8cbc6f6",
+      "current_blob": "31bf18d8af700c6ba5bb55bd77d08b65c8cbc6f6",
+      "matches_previous": true
+    },
+    "tests/test_migrations.py": {
+      "expected_blob": "e08575cb6e5fd31f233f94b006d496265d5d061d",
+      "current_blob": "e08575cb6e5fd31f233f94b006d496265d5d061d",
+      "matches_previous": true
+    },
+    "tests/test_resource_workflow.py": {
+      "expected_blob": "6912ba9af0d37b9332cc24f8a39d6b67c69d1410",
+      "current_blob": "6912ba9af0d37b9332cc24f8a39d6b67c69d1410",
+      "matches_previous": true
+    },
+    "tests/test_worker.py": {
+      "expected_blob": "c3c14c0777da288be9152f86790d7c9d22b07103",
+      "current_blob": "c3c14c0777da288be9152f86790d7c9d22b07103",
+      "matches_previous": true
+    }
+  }
+}

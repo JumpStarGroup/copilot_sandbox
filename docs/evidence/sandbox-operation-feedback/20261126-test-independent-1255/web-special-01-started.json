@@ -1,0 +1,17 @@
+{
+  "command": [
+    "python",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "tests/e2e/test_operation_feedback.py",
+    "--maxfail=1",
+    "--tb=short",
+    "--junitxml",
+    "docs/evidence/sandbox-operation-feedback/20261126-test-independent-1255/web-special-01.xml"
+  ],
+  "cwd": "C:\\source\\copilot_sandbox",
+  "started": 1795669241.641402
+}

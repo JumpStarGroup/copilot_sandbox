@@ -1,0 +1,19 @@
+{
+  "command": [
+    "python",
+    "-m",
+    "pytest",
+    "--collect-only",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "tests/test_api.py",
+    "tests/test_service.py",
+    "-k",
+    "admin_query or admin_applicants or admin_projection or admin_creation or admin_pending or admin_count"
+  ],
+  "cwd": "C:\\source\\copilot_sandbox",
+  "started": 1795669168.4611394,
+  "ended": 1795669171.601497,
+  "exit_code": 0
+}

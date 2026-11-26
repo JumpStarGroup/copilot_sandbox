@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="15.165" timestamp="2026-11-26T13:11:20.247906" hostname="JunQian-Laptop"><testcase classname="tests.e2e.test_feedback_boundaries" name="test_pat_submission_clear_close_navigate_reopen_tracks_without_replay" time="14.402"><failure message="AssertionError: Locator expected to be enabled&#10;Actual value: disabled &#10;Call log:&#10;  - Expect &quot;to_be_enabled&quot; with timeout 5000ms&#10;  - waiting for get_by_role(&quot;button&quot;, name=&quot;查看激活进度&quot;, exact=True)&#10;    14 × locator resolved to &lt;button disabled type=&quot;button&quot; class=&quot;ant-btn css-dev-only-do-not-override-6wmuu9 ant-btn-default ant-btn-color-default ant-btn-variant-outlined&quot;&gt;…&lt;/button&gt;&#10;       - unexpected value &quot;disabled&quot;">tests\e2e\test_feedback_boundaries.py:35: in test_pat_submission_clear_close_navigate_reopen_tracks_without_replay
+    expect(progress).to_be_enabled()
+E   AssertionError: Locator expected to be enabled
+E   Actual value: disabled 
+E   Call log:
+E     - Expect "to_be_enabled" with timeout 5000ms
+E     - waiting for get_by_role("button", name="查看激活进度", exact=True)
+E       14 × locator resolved to &lt;button disabled type="button" class="ant-btn css-dev-only-do-not-override-6wmuu9 ant-btn-default ant-btn-color-default ant-btn-variant-outlined"&gt;…&lt;/button&gt;
+E          - unexpected value "disabled"</failure></testcase></testsuite></testsuites>

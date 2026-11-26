@@ -1,0 +1,117 @@
+{
+  "calls": [
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:5189/api/v1/me",
+      "http": 200
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:5189/api/v1/requests?limit=20&offset=0",
+      "http": -1
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:5189/api/v1/me",
+      "http": 200
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:5189/api/v1/requests?limit=20&offset=0",
+      "http": 200
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:5189/api/v1/resources?limit=20&offset=0",
+      "http": 200
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:5189/api/v1/resources/resource-1/activation",
+      "http": 200
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:5189/api/v1/resources/resource-1/activation",
+      "http": 202
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:5189/api/v1/resources?limit=20&offset=0",
+      "http": 200
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:5189/api/v1/resources/resource-1/activation",
+      "http": 200
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:5189/api/v1/requests?limit=20&offset=0",
+      "http": 200
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:5189/api/v1/resources?limit=20&offset=0",
+      "http": 200
+    }
+  ],
+  "resource_snapshots": [
+    {
+      "id": "resource-1",
+      "operation_id": null,
+      "operation_type": null,
+      "operation_stage": null,
+      "can_activate": true,
+      "provisioning_status": "awaiting_activation",
+      "device_auth_status": "not_started"
+    },
+    {
+      "id": null,
+      "operation_id": null,
+      "operation_type": null,
+      "operation_stage": null,
+      "can_activate": true,
+      "provisioning_status": "awaiting_activation",
+      "device_auth_status": "not_started"
+    },
+    {
+      "id": "resource-1",
+      "operation_id": "activation-operation",
+      "operation_type": "activate",
+      "operation_stage": "pat_credential_check",
+      "can_activate": true,
+      "provisioning_status": "initializing",
+      "device_auth_status": "pat_pending"
+    },
+    {
+      "id": "resource-1",
+      "operation_id": "activation-operation",
+      "operation_type": "activate",
+      "operation_stage": "pat_credential_check",
+      "can_activate": true,
+      "provisioning_status": "initializing",
+      "device_auth_status": "pat_pending"
+    },
+    {
+      "id": null,
+      "operation_id": null,
+      "operation_type": "activate",
+      "operation_stage": "pat_credential_check",
+      "can_activate": true,
+      "provisioning_status": "initializing",
+      "device_auth_status": "pat_pending"
+    },
+    {
+      "id": "resource-1",
+      "operation_id": "activation-operation",
+      "operation_type": "activate",
+      "operation_stage": "pat_credential_check",
+      "can_activate": true,
+      "provisioning_status": "initializing",
+      "device_auth_status": "pat_pending"
+    }
+  ],
+  "activation_posts": 1,
+  "cancellation_requests": 0
+}

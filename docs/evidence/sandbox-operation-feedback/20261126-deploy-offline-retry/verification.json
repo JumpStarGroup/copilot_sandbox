@@ -1,0 +1,38 @@
+{
+  "api_health_http": 200,
+  "anonymous_admin_http": 401,
+  "api_sources": {
+    "app.py": "7e1aafacd3bea3b7d0954c92009c37a49f721a50525ed71acf64112b4092ae2c",
+    "service.py": "b6f50da22293a784273f09f20475075f5ff681b416c7145a23c630b9b995c759"
+  },
+  "assets": {
+    "/assets/index-W8lFh8_4.js": {
+      "http_status": 200,
+      "sha256": "887641448180ad0944b51158358a5cae4ad7136909fef4d50f335fa0c83ca6ec"
+    },
+    "/assets/index-DPIWo9c2.css": {
+      "http_status": 200,
+      "sha256": "05f9e813a37782c00d3cce23182637c5a6d3eb6d98da39ae6610fb419ece9720"
+    }
+  },
+  "index_sha256": "4e7cc166c3cd907bd98c11b6c7fa2bf33aa367ce3b2f5a6048176aa5a2429599",
+  "runtime_configuration_unchanged": true,
+  "worker_mysql_unchanged": true,
+  "flags": {
+    "APPROVAL_ONLY": false,
+    "PAT_ACTIVATION_AVAILABLE": true,
+    "COOKIE_SECURE": false
+  },
+  "images": {
+    "api": {
+      "reference": "copilot_sandbox-api",
+      "image_id": "sha256:2621cbac7d4102df66641e5c32eb9e07a11d66fc6e1a1de4c70c17f031cde03e"
+    },
+    "web": {
+      "reference": "copilot_sandbox-web",
+      "image_id": "sha256:e8baee36e4581fedc2d5d8403a9154122f9476d4f6f3526f6c4eb96b3d4edc7c"
+    }
+  },
+  "url": "http://127.0.0.1:8080",
+  "independent_test_or_business_acceptance": "not performed"
+}

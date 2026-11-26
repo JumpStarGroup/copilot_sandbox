@@ -1,0 +1,25 @@
+{
+  "command": [
+    "docker",
+    "--context",
+    "desktop-linux",
+    "compose",
+    "-p",
+    "copilot_sandbox",
+    "-f",
+    "compose.local-http.yaml",
+    "-f",
+    "compose.worker.yaml",
+    "-f",
+    "compose.pat-local.yaml",
+    "build",
+    "api",
+    "web"
+  ],
+  "cwd": "C:\\source\\copilot_sandbox",
+  "started_at": "2026-11-26T04:25:33.612237+00:00",
+  "ended_at": "2026-11-26T04:25:47.775364+00:00",
+  "exit_code": 1,
+  "log": "build-api-web.log",
+  "secret_redaction_applied": true
+}

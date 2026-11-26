@@ -1,0 +1,8 @@
+{
+  "status": "DEPLOYED_FOR_MANUAL_TEST",
+  "unchanged_source_config_files": 49,
+  "documents_saved": true,
+  "verification_file": "verification.json",
+  "url": "http://127.0.0.1:8080",
+  "independent_test": "not performed"
+}

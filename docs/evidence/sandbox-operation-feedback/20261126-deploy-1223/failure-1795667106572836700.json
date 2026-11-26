@@ -1,0 +1,4 @@
+{
+  "action": "before",
+  "error": "mysql: configuration labels mismatch"
+}

@@ -1,0 +1,12 @@
+{
+  "command": [
+    "python",
+    "scripts/start.py",
+    "frontend",
+    "--help"
+  ],
+  "cwd": "C:\\source\\copilot_sandbox",
+  "started": 1795669076.311145,
+  "ended": 1795669076.4612083,
+  "exit_code": 0
+}

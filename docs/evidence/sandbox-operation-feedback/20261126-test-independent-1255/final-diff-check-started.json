@@ -1,0 +1,12 @@
+{
+  "command": [
+    "git",
+    "--no-pager",
+    "diff",
+    "--check",
+    "--",
+    "tests/e2e"
+  ],
+  "cwd": "C:\\source\\copilot_sandbox",
+  "started": 1795670055.3948205
+}
