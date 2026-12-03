@@ -103,6 +103,40 @@ const adminOrders = {
 };
 const emptyAdminQueries = () => Object.fromEntries(adminPages.map((key) => [key, { offset: 0 }]));
 
+function AzureSandboxIdentity({ sandboxId, creationStatus }) {
+  const { t } = useTranslation();
+  const [copying, setCopying] = useState(false);
+  const hasId = typeof sandboxId === "string" && sandboxId.trim() !== "";
+  const showId = hasId && ["created", "deleted"].includes(creationStatus);
+  const missingIdState = sandboxId === null && ["not_created", "creating", "unknown"].includes(creationStatus)
+    ? creationStatus : "unavailable";
+
+  async function copyId() {
+    if (copying) return;
+    setCopying(true);
+    try {
+      if (!window.isSecureContext || typeof navigator.clipboard?.writeText !== "function") {
+        message.error(t("azureSandboxIdCopyFailed"));
+        return;
+      }
+      await navigator.clipboard.writeText(sandboxId);
+      message.success(t("azureSandboxIdCopied"));
+    } catch {
+      message.error(t("azureSandboxIdCopyFailed"));
+    } finally {
+      setCopying(false);
+    }
+  }
+
+  return <p className="resource-identity">
+    {t(showId && creationStatus === "deleted" ? "historicalAzureSandboxId" : "azureSandboxId")}:{" "}
+    {showId ? <>
+      <code>{sandboxId}</code>{" "}
+      <Button size="small" disabled={copying} onClick={copyId}>{t("copyAzureSandboxId")}</Button>
+    </> : t(`azureSandboxIdStates.${missingIdState}`)}
+  </p>;
+}
+
 function App() {
   const { t, i18n } = useTranslation();
   const [user, setUser] = useState(null);
@@ -975,9 +1009,13 @@ function App() {
     setAdminQueries((current) => ({ ...current, [page]: { offset: 0 } }));
   }
   const resourceDetails = (item) => <div className="resource-details" style={{ padding: "8px 16px" }}>
+    <p className="resource-identity">{t("name")}: <code>{item.environment_name}</code></p>
+    <p>{t("platformResourceId")}: <code>{item.id}</code></p>
+    <AzureSandboxIdentity sandboxId={item.azure_sandbox_id} creationStatus={item.sandbox_creation_status} />
+    <p className="resource-operation-note">{t("azureSandboxIdLocation")}</p>
+    <p className="resource-operation-note">{t("patPresetLimits")}</p>
     <p>{t("requestId")}: <code>{item.request_id}</code></p>
     {item.operation_id && <p>{t("operationId")}: <code>{item.operation_id}</code></p>}
-    {item.azure_sandbox_id && <p>Azure Sandbox ID: <code>{item.azure_sandbox_id}</code></p>}
     {item.user_error_message && <Alert type="warning" showIcon message={
       item.last_error_code
         ? resourceError(item.last_error_code, item.user_error_message)
@@ -1158,6 +1196,7 @@ function App() {
           </div>
           <Alert type="warning" showIcon message={t("sameAccountTitle")}
             description={t(user?.pat_activation_available ? "patSameAccountDescription" : "sameAccountDescription", { login: user?.login })} />
+          {user?.pat_activation_available && <p className="activation-note">{t("patPresetLimits")}</p>}
           <p className="activation-note">{t(user?.pat_activation_available ? "patIdentityNotVerified" : "identityNotVerifiedDescription")}</p>
           <div className="activation-progress">
             <strong>{t("activationProgressLabel")}</strong>

@@ -1,0 +1,4 @@
+(node:10680) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+PASS 26 localized key values without fallback, plus both PAT notice boundaries.
+exit_code=0

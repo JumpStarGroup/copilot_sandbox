@@ -3,6 +3,7 @@ import os
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+from backend.database import database_connect_args
 from backend.models import Base
 
 
@@ -34,6 +35,7 @@ def run_migrations_online():
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
         hide_parameters=True,
+        connect_args=database_connect_args(database_url),
     )
     with engine.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)

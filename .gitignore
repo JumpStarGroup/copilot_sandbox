@@ -3,6 +3,9 @@
 *.env
 *.env.*
 !/.env.example
+.azure/first-deployment.settings.json
+.azure/*.target.json
+.azure/*.settings.json
 
 # Local certificates and private keys.
 certs/

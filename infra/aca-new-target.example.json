@@ -1,0 +1,5 @@
+{
+  "subscriptionId": "REPLACE_WITH_AZURE_SUBSCRIPTION_ID",
+  "location": "southeastasia",
+  "prefix": "sbxdev"
+}

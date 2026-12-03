@@ -1,0 +1,45 @@
+base_head=790e13e7f07d5d92d3bd86a17a089699d799bcb1
+Worktree status at validation:
+## feat/aca-cloud-deployment
+ M README.md
+ M backend/app.py
+ M backend/database.py
+ M backend/service.py
+ M backend/worker.py
+ M docs/development/dev-environment-sandbox-correspondence.md
+ M docs/requirements/req-environment-sandbox-correspondence.md
+ M frontend/src/i18n.js
+ M frontend/src/main.jsx
+ M frontend/src/style.css
+ M migrations/env.py
+ M tests/test_api.py
+ M tests/test_azure_sandboxes.py
+ M tests/test_migrations.py
+ M tests/test_worker.py
+?? .azure/
+?? docs/design/design-aca-cloud-deployment.md
+?? docs/design/design-environment-sandbox-correspondence.md
+?? docs/development/dev-aca-cloud-deployment.md
+?? docs/evidence/aca-cloud-deployment/
+?? docs/evidence/environment-sandbox-correspondence/
+?? docs/requirements/req-aca-cloud-deployment.md
+?? infra/
+?? scripts/azure/
+
+Tested input and build SHA-256:
+3c57b49424688a3dd3fd3d0d29adf49ae805ef3b202a99389fc58c62ca6962d4  README.md
+5237b1f6adfb582eabb2a4035b9c600f7d117f33fcc96c388538f6112e32e3f8  backend\app.py
+c8bc311797f1c1f859407334d7519a485f642d0490e297b732f49bd1fa9732cb  backend\service.py
+73d9d45c71c8770d4b9411cfb44de97883ad644122be355060cbb56470b883e0  backend\worker.py
+709d8b129d0e3e3222837e018edaa232ce6d08c89a19bd50c1d878b880909f48  frontend\src\main.jsx
+36fab10e6887f2f968213fed7386674e9e25d27a6f1440ccf569ab9213181a9d  frontend\src\i18n.js
+46b512623873ee35417c8fb4f353e252606fb845ca39295282f7b87763482ece  frontend\src\style.css
+17f56d526458c99037e0535c5c1534845fad37b473d2caa4f7dea87ee198f01f  tests\test_api.py
+ef42b885f832dc731a36e8a2d9c762d6591fcc575bc98b125b99a19e5da6049c  tests\test_worker.py
+2aad4ad945fa51eb113debbc4f88c0bee0270ca811009503ec37c6442752a951  tests\test_azure_sandboxes.py
+f10a4318c987bace22962b80dad32250fad9c0fc7674a00f813c374a6684b7d6  tests\test_resource_workflow.py
+cbaceb5bcf93afb041239438c5dd9cdbeb2aae9414b582ff5dbb88ece729523c  tests\test_service.py
+4688474f38decfe15301b1a45059d931414df18f9b6bda5c8250bfb68f627826  frontend\package-lock.json
+a2c9313f6d125da5878b2d24b0cf84b5243c28fa11bcd2308ad5fbaee2024506  frontend\dist\index.html
+c7012cb0c83f8aa9e46cc404e6ba443ea51961c7f4280d516e7fc6b7fcc09393  frontend\dist\assets\index-BKo60deb.css
+665df77d3822f171d85e6646ea1e5d3327240a45150f2c360368f6d9eed217b5  frontend\dist\assets\index-C9K6eVtZ.js

@@ -1,0 +1,4 @@
+(node:24300) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, expect them to change at any time.
+(Use `node --trace-warnings ...` to show where the warning was created)
+PASS production JSX with injected hooks: exact display/copy, three null states, historical/legacy states, pending/success/denied/unavailable/insecure clipboard.
+exit_code=0

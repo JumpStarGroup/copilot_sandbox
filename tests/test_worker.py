@@ -169,8 +169,11 @@ def test_activation_without_both_drivers_never_creates_cloud_resource(engine, ac
 
 def test_pat_activation_creates_referenced_sandbox_and_starts_host(engine, activation_resource):
     resource_id, _ = activation_resource
+    environment_name = "Example_SandBox_Env-9"
     with Session(engine) as db:
         resource = resource_one(db, resource_id)
+        resource.environment_name = environment_name
+        operation_id = resource.operation_id
         resource.device_auth_status = "pat_pending"
         resource.pat_credential_name = "pat-one"
         resource.operation_stage = "pat_credential_check"
@@ -185,7 +188,9 @@ def test_pat_activation_creates_referenced_sandbox_and_starts_host(engine, activ
     hosts = []
     worker = SandboxWorker(
         engine, azure, disk_name="copilot", worker_id="worker-1",
-        pat_initializer=lambda _client, resource, _owner: hosts.append(resource.azure_sandbox_id),
+        pat_initializer=lambda _client, resource, _owner: hosts.append(
+            (resource.azure_sandbox_id, resource.environment_name)
+        ),
     )
     assert worker.run_once()
     assert worker.run_once()
@@ -194,7 +199,13 @@ def test_pat_activation_creates_referenced_sandbox_and_starts_host(engine, activ
     assert azure.calls[0] == ("credential", "pat-one")
     assert azure.calls[1][0] == "create"
     assert azure.calls[1][1]["credential_name"] == "pat-one"
-    assert hosts == ["sandbox-123"]
+    assert azure.calls[1][1]["labels"] == {
+        "platform-resource": resource_id,
+        "platform-operation": operation_id,
+        "environment-name": environment_name,
+        "type": "copilot cli",
+    }
+    assert hosts == [("sandbox-123", environment_name)]
     with Session(engine) as db:
         resource = resource_one(db, resource_id)
         assert resource.provisioning_status == "completed"
@@ -280,6 +291,7 @@ def test_pat_create_failure_reports_safe_diagnostics(engine, activation_resource
     worker = SandboxWorker(engine, azure, disk_name="copilot", worker_id="worker-1", pat_initializer=lambda *_: None)
     assert worker.run_once()
     assert not worker.run_once()
+    assert [action for action, _ in azure.calls] == ["create"]
     with Session(engine) as db:
         resource = resource_one(db, resource_id)
         assert resource.last_error_code == expected_code
@@ -582,6 +594,13 @@ def test_creation_waits_for_running_before_initializing(engine, queued_resource)
 
 
 def test_worker_forwards_configured_image_and_resources(engine, queued_resource):
+    resource_id, _ = queued_resource
+    environment_name = f"{'A' * 85}_SandBox_Env-17"
+    with Session(engine) as db:
+        resource = resource_one(db, resource_id)
+        resource.environment_name = environment_name
+        operation_id = resource.operation_id
+        db.commit()
     azure = FakeAzure()
     worker = SandboxWorker(
         engine, azure, disk_name="image-id", worker_id="worker-1",
@@ -593,6 +612,40 @@ def test_worker_forwards_configured_image_and_resources(engine, queued_resource)
     assert arguments["disk_name"] == "image-id"
     assert arguments["disk_image_is_public"] is False
     assert (arguments["cpu"], arguments["memory"], arguments["auto_suspend_seconds"]) == ("2", "4Gi", 900)
+    assert "credential_name" not in arguments
+    assert arguments["labels"] == {
+        "platform-resource": resource_id,
+        "platform-operation": operation_id,
+        "environment-name": environment_name,
+        "type": "copilot cli",
+    }
+
+
+@pytest.mark.parametrize(
+    ("environment_name", "sandbox_type"),
+    [("Example__Env", "copilot"), ("A" * 101, "copilot"), ("Example_Env", "vscode")],
+)
+def test_invalid_correspondence_metadata_fails_before_creation(engine, queued_resource, environment_name, sandbox_type):
+    resource_id, _ = queued_resource
+    with Session(engine) as db:
+        resource = resource_one(db, resource_id)
+        resource.environment_name = environment_name
+        resource.application.sandbox_type = sandbox_type
+        db.commit()
+    azure = FakeAzure()
+    worker = SandboxWorker(engine, azure, disk_name="copilot", worker_id="worker-1", initializer=lambda *_: None)
+
+    assert worker.run_once()
+    assert not worker.run_once()
+    assert azure.calls == []
+    with Session(engine) as db:
+        resource = resource_one(db, resource_id)
+        assert resource.provisioning_status == "failed"
+        assert resource.last_error_code == "azure_create_invalid_configuration"
+        assert resource.azure_sandbox_id is None
+        assert db.scalar(select(AuditEntry.id).where(
+            AuditEntry.target_id == resource_id, AuditEntry.action == "operation_failed",
+        )) is not None
 
 
 def test_create_timeout_never_causes_an_automatic_second_create(engine, queued_resource):
