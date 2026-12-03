@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
 from .azure_sandboxes import AmbiguousOperationError, AzureSandboxError, create_client_from_env
-from .database import require_current_schema
+from .database import database_connect_args, require_current_schema
 from .device_codes import DeviceCodeCipher, DeviceCodeError
 from .models import AuditEntry, SandboxRequest, SandboxResource, User
 from .service import (
@@ -109,7 +109,8 @@ def create_app(config=None):
     app.config["SESSION_COOKIE_SECURE"] = app.config["COOKIE_SECURE"]
     app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
     app.extensions["db_engine"] = create_engine(
-        app.config["DATABASE_URL"], pool_pre_ping=True, hide_parameters=True
+        app.config["DATABASE_URL"], pool_pre_ping=True, hide_parameters=True,
+        connect_args=database_connect_args(app.config["DATABASE_URL"]),
     )
     if app.config["REQUIRE_MIGRATED_DB"]:
         require_current_schema(app.extensions["db_engine"])
@@ -131,7 +132,7 @@ def create_app(config=None):
             database.close()
 
     @app.after_request
-    def protect_activation_responses(response):
+    def protect_resource_responses(response):
         if request.path in ("/api/admin/requests", "/api/v1/admin/requests", "/api/v1/admin/resources",
                             "/api/v1/admin/applicants"):
             response.headers["Cache-Control"] = "no-store"
@@ -140,10 +141,13 @@ def create_app(config=None):
                 # End the read snapshot after serialization, including error responses.
                 # Never commit any incidental mutation in a read-only administrator query.
                 g.db.rollback()
-        if request.path.startswith("/api/v1/resources/") and request.path.endswith("/activation"):
+        if request.path == "/api/v1/resources" or request.path.startswith((
+            "/api/v1/resources/", "/api/v1/admin/resources/",
+        )):
             response.headers["Cache-Control"] = "no-store"
-            response.headers["Pragma"] = "no-cache"
             response.vary.add("Cookie")
+            if request.path.startswith("/api/v1/resources/") and request.path.endswith("/activation"):
+                response.headers["Pragma"] = "no-cache"
         return response
 
     def is_admin(user):
@@ -250,11 +254,17 @@ def create_app(config=None):
     def serialize_resource(item, admin=False, now=None, projection=None):
         authorization_valid = has_resource_authorization(item, now)
         requires_reauthorization = not authorization_valid and item.provisioning_status == "completed"
+        azure_sandbox_id = item.azure_sandbox_id
+        if azure_sandbox_id is not None and not azure_sandbox_id.strip():
+            app.logger.warning("resource=%s reason=blank_azure_sandbox_id", item.id)
+            azure_sandbox_id = None
         result = {
             "id": item.id,
             "request_id": item.request_id,
             "owner": item.owner.login,
             "environment_name": item.environment_name,
+            "azure_sandbox_id": azure_sandbox_id,
+            "sandbox_creation_status": sandbox_creation_status(item),
             "provisioning_status": "awaiting_reauthorization" if requires_reauthorization else item.provisioning_status,
             "lifecycle_status": item.lifecycle_status,
             "readiness_status": item.readiness_status if authorization_valid else "not_ready",
@@ -316,7 +326,6 @@ def create_app(config=None):
                     result[field] = "unknown"
             if result["sandbox_type"] not in ADMIN_STATUS_ORDER["sandbox_type"]:
                 result["sandbox_type"] = "unknown"
-            result["azure_sandbox_id"] = item.azure_sandbox_id
             result["diagnostic_details"] = item.diagnostic_details
             result["failed_operation_type"] = item.failed_operation_type
         if projection:

@@ -1,0 +1,17 @@
+- generic [ref=e3]:
+  - banner [ref=e4]:
+    - generic [ref=e5]:
+      - generic [ref=e6]:
+        - text: S
+        - generic [ref=e7]: /
+      - generic [ref=e8]:
+        - text: SANDBOX CONTROL
+        - generic [ref=e9]: DEVELOPER ENVIRONMENTS
+    - generic [ref=e10]:
+      - generic [ref=e11]: 概念验证 · 受控测试
+      - button [ref=e12] [cursor=pointer]:
+        - img "global" [ref=e13]
+        - text: EN
+  - contentinfo [ref=e24]:
+    - generic [ref=e25]: SANDBOX CONTROL
+    - generic [ref=e26]: GITHUB × AZURE / POC

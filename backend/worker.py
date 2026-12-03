@@ -27,12 +27,12 @@ from .azure_sandboxes import (
     AzureSandboxHttpError,
     create_client_from_env,
 )
-from .database import require_current_schema
+from .database import database_connect_args, require_current_schema
 from .device_codes import DeviceCodeCipher, DeviceCodeError
 from .device_flow import DeviceFlowDriver, DeviceFlowError, DeviceFlowStatus, MAX_DEVICE_FLOW_SECONDS
 from .models import SandboxResource, User, utcnow
 from .sandbox_host import start_pat_host
-from .service import audit, has_valid_authorization, resource_authorization_is_valid
+from .service import audit, has_valid_authorization, is_valid_environment_name, resource_authorization_is_valid
 
 
 LOG = logging.getLogger(__name__)
@@ -277,6 +277,10 @@ class SandboxWorker:
             operation = resource.operation_type
             stage = resource.operation_stage
             owner = session.get(User, resource.owner_user_id)
+            sandbox_type = None
+            if operation in ("create", "activate") and stage == "queued":
+                application = resource.application
+                sandbox_type = application.sandbox_type if application else None
 
         if operation is None or owner is None:
             self._failed(claim, operation or "unknown", "operation_invalid", "The operation is invalid.")
@@ -299,7 +303,7 @@ class SandboxWorker:
                 elif stage == "pat_credential_check":
                     self._check_pat_credential(claim, resource)
                 elif stage == "queued" and resource.device_auth_status == "pat_ready":
-                    self._create(claim, resource, activation=True)
+                    self._create(claim, resource, sandbox_type, activation=True)
                 elif stage == "awaiting_running":
                     self._check_created(claim, resource)
                 elif stage == "pat_host_start" and resource.device_auth_status == "pat_ready":
@@ -314,7 +318,7 @@ class SandboxWorker:
                 )
                 return
             if stage == "queued":
-                self._create(claim, resource, activation=True)
+                self._create(claim, resource, sandbox_type, activation=True)
             elif stage == "awaiting_running":
                 self._check_created(claim, resource)
             elif stage == "device_start":
@@ -363,7 +367,7 @@ class SandboxWorker:
             self._initialize(claim, resource, owner)
             return
         if operation == "create":
-            self._create(claim, resource)
+            self._create(claim, resource, sandbox_type)
             return
         if operation in ("stop", "resume", "delete"):
             self._lifecycle(claim, resource, operation)
@@ -531,7 +535,15 @@ class SandboxWorker:
         else:
             self._failed(claim, "activate", "pat_credential_not_ready", "The PAT credential is not ready.")
 
-    def _create(self, claim: Claim, resource: SandboxResource, *, activation: bool = False) -> None:
+    def _create(
+        self, claim: Claim, resource: SandboxResource, sandbox_type: str | None, *, activation: bool = False,
+    ) -> None:
+        if sandbox_type != "copilot" or not is_valid_environment_name(resource.environment_name):
+            self._failed(
+                claim, "activate" if activation else "create", "azure_create_invalid_configuration",
+                "Sandbox creation requires a Copilot resource with a valid environment name.",
+            )
+            return
         if not self._write(
             claim, {"operation_stage": "create_in_flight", "provisioning_status": "creating"}
         ):
@@ -547,7 +559,12 @@ class SandboxWorker:
                 self.diagnostic_resource_id = None
             result = self.client.create(
                 disk_name=self.disk_name,
-                labels={"platform-resource": resource.id, "platform-operation": claim.operation_id},
+                labels={
+                    "platform-resource": resource.id,
+                    "platform-operation": claim.operation_id,
+                    "environment-name": resource.environment_name,
+                    "type": "copilot cli",
+                },
                 disk_image_is_public=self.disk_image_is_public,
                 cpu=self.cpu,
                 memory=self.memory,
@@ -1092,7 +1109,10 @@ def main() -> None:
         idle_seconds = int(os.environ.get("AZURE_SANDBOX_IDLE_SECONDS", "1800"))
     except ValueError:
         raise SystemExit("AZURE_SANDBOX_IDLE_SECONDS must be an integer.") from None
-    engine = create_engine(database_url, pool_pre_ping=True, hide_parameters=True)
+    engine = create_engine(
+        database_url, pool_pre_ping=True, hide_parameters=True,
+        connect_args=database_connect_args(database_url),
+    )
     require_current_schema(engine)
     client = create_client_from_env()
     try:

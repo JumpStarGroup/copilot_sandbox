@@ -1,4 +1,46 @@
-# Environment 与 Sandbox 对应关系：显示修正和需求分析
+# Environment 与 Sandbox 对应关系：开发记录
+
+## 2026-11-26：限定范围实现与开发验证（Dev v1.0）
+
+- 角色 `SDLCRole_Dev`；任务 `environment-sandbox-correspondence`；目录 `C:\source\copilot_sandbox`；沿用 `feat/aca-cloud-deployment`。起点 `790e13e7f07d5d92d3bd86a17a089699d799bcb1` 加既有未提交工作树；API 与 worker 的数据库 TLS 改动原样保留。
+- 输入：[需求 v1.0](../requirements/req-environment-sandbox-correspondence.md)（用户 15:38 确认原需求）、[设计 v1.3 第 13 节](../design/design-environment-sandbox-correspondence.md#13-2026-11-26-2207双向对应优先交付范围)及引用的第 3／4／6 节。用户 22:16:23 批准限定范围，本会话明确授权本地实现和开发验证；不等于业务接受或环境批准。
+- 关联 [#2](https://github.com/DevOps-zhuang/copilot_sandbox/issues/2)，已用 MCP 核对正文和最新[限定批准评论](https://github.com/DevOps-zhuang/copilot_sandbox/issues/2#issuecomment-7194618712)，与本机一致。写评论工具未发现，沿用 15:49 已授权的 `gh` 等效路径；仅阶段评论，不改正文、状态或标签。
+- 范围：AC-01／02／03；保留 AC-06／08 的旧资源、原权限和未知结果保护；AC-04 部署入口及 AC-07 PAT 既有限制保持，AC-05 lifecycle 定制后置。无迁移、回填、真实 Azure、共享服务操作或发布。
+
+| 任务／文件 | 依赖 | 预期及 AC | 开发验证 |
+| --- | --- | --- | --- |
+| 公共资源响应：`backend/app.py` | 无 | 合法响应原样返回已保存 ID 和创建状态，保留权限及诊断隔离；AC-01／02／06 | `tests/test_api.py` |
+| 共同创建：`backend/worker.py` | 无 | 两条路径四键 Labels、名称原值、非法记录失败；不变更配置、重试或对账规则；AC-03／06／08 | `tests/test_worker.py`、`tests/test_azure_sandboxes.py`、`tests/test_resource_workflow.py` |
+| 三处详情复用：`frontend/src` 与 README | 公共响应 | 双语查看、复制、空值／未知／历史及失败；说明范围和 PAT 限制；AC-01／02／07 | 前端构建、翻译与本地合成行为验证；独立 Web 门禁由 Test 执行 |
+
+开发就绪节点：[阶段评论](https://github.com/DevOps-zhuang/copilot_sandbox/issues/2#issuecomment-7194730141)，`gh issue comment` 及后续 `gh issue view` 退出码均为 0；Issue 保持 OPEN。以下验证对应当前源码，不使用本文件中的旧运行记录。
+
+### 本轮变更与测试差异
+
+- [API](../../backend/app.py)：在公共序列化返回原值 ID 及创建状态；历史空白 ID 返回 null，只记录固定原因及平台资源 ID。资源列表、详情、操作及拒绝响应禁止缓存，保留 activation 原规则及管理员列表快照。未改变授权、申请响应结构或数据库。
+- [业务服务](../../backend/service.py)、[worker](../../backend/worker.py)：复用审批已有的名称字符及 100 字符规则；新建标准、PAT 在同一入口发送四键 Labels。不为非 Copilot 记录猜测类型，非法记录走已有失败审计；创建未知、失租、重试和原二键对账不变。未修改 Azure 客户端、Compose、迁移、规格、镜像或 lifecycle。
+- [页面](../../frontend/src/main.jsx)、[样式](../../frontend/src/style.css)、[翻译](../../frontend/src/i18n.js)：三个详情入口显示完整名称、平台 ID 和 Azure ID；精确复制与禁用、成功或失败反馈，区分未分配、创建中、待对账、删除历史和旧 API。增加定位及 PAT 限制提示；[README](../../README.md)记录使用与部署边界。
+- 开发测试：[API](../../tests/test_api.py)扩展原权限／就绪及对账测试，新增 5 个资源状态参数用例；[worker](../../tests/test_worker.py)扩展原标准／PAT、明确创建失败用例，新增 3 个非法记录参数用例；[Azure 客户端](../../tests/test_azure_sandboxes.py)扩展现有两条精确 payload 测试。没有删除、跳过、重命名或重新分类测试；原二键对账和未知后不重试用例纳入同次运行。未修改 Test 专属资产。
+
+### 开发验证：本地定向检查通过
+
+在 Windows 项目根目录运行，后端使用 Python 3.12.10、SQLite 和模拟 GitHub／Azure／CLI；Node 22.23.5、npm 11.7.0。当前内容以 [基础提交、工作树清单及源码／制品 SHA-256](../evidence/environment-sandbox-correspondence/20261126-dev-local-v1/content-sha256.txt) 为准，不用 HEAD 单独代表未提交内容。
+
+| 检查 | 实际命令及结果 |
+| --- | --- |
+| 开发后端及原工作流 | `python -m pytest -q -p no:cacheprovider tests\test_api.py tests\test_worker.py tests\test_azure_sandboxes.py tests\test_resource_workflow.py tests\test_service.py`，退出 0，237 passed、1 skipped（既有远端 POSIX shell 限制，Windows 不适用）、34.67 s。[日志](../evidence/environment-sandbox-correspondence/20261126-dev-local-v1/pytest-backend.txt) |
+| 前端生产构建 | `npm --prefix frontend run build`，退出 0，3016 modules，25.06 s；保留既有 >500 kB chunk 提示。制品为 `index-C9K6eVtZ.js`、`index-BKo60deb.css`；非运行环境更新。 |
+| 双语及组件 | PowerShell 将脚本通过 stdin 交 `node --input-type=module`。无回退核验 26 个文案值及 PAT 提示，退出 0，[日志](../evidence/environment-sandbox-correspondence/20261126-dev-local-v1/i18n.txt)。用现有 esbuild 编译实际 JSX 组件并注入 hooks／clipboard，核验长 ID 精确显示和传参、空值／旧 API／历史、pending 禁用、成功时点及拒绝／不可用／非安全上下文，退出 0，[日志](../evidence/environment-sandbox-correspondence/20261126-dev-local-v1/frontend-component-smoke-v2.txt)。首轮脚本未识别 Windows 换行，退出 1；修正的是验证脚本，不是断言，[首次日志](../evidence/environment-sandbox-correspondence/20261126-dev-local-v1/frontend-component-smoke.txt)。 |
+| 可选浏览器 smoke | Playwright 合成 API／静态制品拦截脚本未进入断言；超过 120 秒无输出，已终止。最小 `python -u -c` 预检能导入 Playwright，但 `sync_playwright().start()` 未返回，已终止，[预检日志](../evidence/environment-sandbox-correspondence/20261126-dev-local-v1/browser-preflight.txt)。未确定根因；组件验证不代替真实浏览器／系统剪贴板验证。 |
+| 补丁格式 | `git diff --check`（本轮改动路径），退出 0。 |
+
+### 独立验证交接与未验证项
+
+- 开发结果与交接已同步到 [#2 阶段评论](https://github.com/DevOps-zhuang/copilot_sandbox/issues/2#issuecomment-7195089773)，标识 `7195089773`；`gh issue comment` 退出 0，随后通过 MCP `get_comments` 核对本文结论与实际评论一致。未改正文、状态或标签。
+- 可手动交 `/agent SDLCRole_Test`：以本节的批准、内容清单与定向后端结果为输入，重建独立后端门禁，再测试“我的 Sandbox”展开、“全部 Sandbox”展开及“全部申请”资源弹窗。专项覆盖双语、真实浏览器中完整剪贴板值、复制权限拒绝／缺失、空白／无 ID、创建中／未知、删除历史与旧 API；回归第三方隔离、管理员诊断、原停止／恢复及业务权限。
+- 未运行独立门禁、Web 专项和回归、真实 Azure、业务接受或发布；不声称 Azure 已接受和持久化四键。真实 POST→GET 核对 Labels、实际账号与运行环境，以及部署／费用／清理均需独立授权。未修改已有资源、共享服务或真实配置。
+
+## 历史：显示修正和需求分析
 
 ## 输入与范围
 
@@ -64,3 +106,11 @@
 - 用户截图明确对应 Sandbox 门户的 `Labels (optional)`，不是 Azure ARM Tags；填写示例为 `environment-name=k`、`type=copilot cli`。
 - [需求 `v0.2`](../requirements/req-environment-sandbox-correspondence.md) 已记录 Labels 对应 REST `labels`，environment 值使用资源的完整原名称，而非固定示例 `k`。
 - 截图只说明门户填写方式，不作为保存成功、服务端兼容或 API 创建成功的证据；未改只读附件、产品代码或云资源。完整 AC 待确认，Issue 登记／评论仍因 MCP 写工具缺失未完成。
+
+## 2026-11-26 15:49 需求确认及登记授权
+
+- 15:38 用户确认当前 `v0.2` 需求并同意进入设计；[需求 `v1.0`](../requirements/req-environment-sandbox-correspondence.md) 保留原范围、规则和 AC，仅更新确认与授权元信息。
+- 15:49 用户明确授权继续在 `feat/aca-cloud-deployment` 分支工作，并使用 `gh` 完成已获准的 Issue 登记和阶段同步；未切换分支，保留云部署任务既有未提交改动。
+- 重新列举开放／关闭 Issue 并读取候选 #1 的正文及 5 条评论，确认其为独立 ACA 平台迁移任务，不是本任务，不覆盖或复用；本任务登记和核验进行中。
+- 已通过获准的 `gh` 创建并读取核验本任务 [#2](https://github.com/DevOps-zhuang/copilot_sandbox/issues/2)，状态 `OPEN`，未设置标签／负责人；[PM 需求确认／交接评论](https://github.com/DevOps-zhuang/copilot_sandbox/issues/2#issuecomment-7185967163)已同步并读取核验，标识 `7185967163`。正文不代替本机需求，不改 #1；本轮远程登记与同步无待补步骤。
+- 下一角色为 `SDLCRole_Architect`；进入设计不等于设计已获批准、Dev 已获授权或真实 Azure 试验许可。本轮只编辑 PM 需求及本记录。

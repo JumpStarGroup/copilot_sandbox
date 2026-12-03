@@ -1,0 +1,13 @@
+{
+  "githubClientId": "REPLACE_WITH_CLOUD_OAUTH_CLIENT_ID",
+  "adminGithubLogins": "REPLACE_WITH_YOUR_GITHUB_LOGIN",
+  "sandboxSubscriptionId": "REPLACE_WITH_TEST_SANDBOX_SUBSCRIPTION_ID",
+  "sandboxResourceGroup": "REPLACE_WITH_TEST_SANDBOX_RESOURCE_GROUP",
+  "sandboxGroup": "REPLACE_WITH_TEST_SANDBOX_GROUP",
+  "sandboxRegion": "REPLACE_WITH_TEST_SANDBOX_REGION",
+  "sandboxDiskImage": "REPLACE_WITH_APPROVED_IMAGE",
+  "sandboxDiskImagePublic": true,
+  "sandboxCpu": "",
+  "sandboxMemory": "",
+  "sandboxIdleSeconds": 1800
+}

@@ -1,4 +1,5 @@
 import os
+import ssl
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -12,11 +13,56 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
 from backend.app import create_app
-from backend.database import require_current_schema
+from backend.database import database_connect_args, require_current_schema
 from backend.models import Base, SandboxResource, User
 
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture
+def database_tls_env(monkeypatch):
+    monkeypatch.delenv("DATABASE_TLS_CA_FILE", raising=False)
+    monkeypatch.delenv("DATABASE_TLS_REQUIRED", raising=False)
+
+
+def test_required_database_tls_checks_certificates_and_preserves_local_mode(monkeypatch, database_tls_env):
+    assert database_connect_args("sqlite://") == {}
+    assert database_connect_args("mysql+pymysql://user:password@localhost/sandbox") == {}
+    monkeypatch.setenv("DATABASE_TLS_REQUIRED", "true")
+    options = database_connect_args("mysql+pymysql://user:password@mysql.example.test/sandbox")
+    context = options["ssl"]
+    assert isinstance(context, ssl.SSLContext)
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname is True
+    assert context.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert (options["connect_timeout"], options["read_timeout"], options["write_timeout"]) == (5, 10, 10)
+
+
+@pytest.mark.parametrize("url", [
+    "sqlite://",
+    "mysql://user:password@mysql.example.test/sandbox",
+    "mysql+pymysql://user:password@mysql.example.test/sandbox?ssl_disabled=true",
+    "mysql+pymysql://user:password@mysql.example.test/sandbox?ssl_verify_identity=false",
+])
+def test_required_database_tls_rejects_other_drivers_and_url_overrides(monkeypatch, database_tls_env, url):
+    monkeypatch.setenv("DATABASE_TLS_REQUIRED", "true")
+    with pytest.raises(RuntimeError, match="database TLS"):
+        database_connect_args(url)
+
+
+def test_database_tls_configuration_fails_explicitly(monkeypatch, tmp_path, database_tls_env):
+    url = "mysql+pymysql://user:password@mysql.example.test/sandbox"
+    monkeypatch.setenv("DATABASE_TLS_REQUIRED", "typo")
+    with pytest.raises(RuntimeError, match="must be true or false"):
+        database_connect_args(url)
+    monkeypatch.setenv("DATABASE_TLS_REQUIRED", "false")
+    monkeypatch.setenv("DATABASE_TLS_CA_FILE", str(tmp_path / "missing-ca.pem"))
+    with pytest.raises(RuntimeError, match="requires DATABASE_TLS_REQUIRED=true"):
+        database_connect_args(url)
+    monkeypatch.setenv("DATABASE_TLS_REQUIRED", "true")
+    with pytest.raises(RuntimeError, match="trust store could not be loaded"):
+        database_connect_args(url)
 
 
 def test_initial_migration_matches_models_and_accepts_records(tmp_path, monkeypatch):

@@ -24,6 +24,10 @@ class NotFoundError(ServiceError):
     pass
 
 
+def is_valid_environment_name(name: str) -> bool:
+    return len(name) <= 100 and re.fullmatch(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*", name) is not None
+
+
 def default_environment_name(login: str) -> str:
     base = login.split("_", 1)[0]
     if not re.fullmatch(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", base):
@@ -194,7 +198,7 @@ def decide_request(
         name = None
         if decision == "approve":
             name = (environment_name or propose_environment_name(session, application.owner.login)).strip()
-            if not re.fullmatch(r"[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*", name) or len(name) > 100:
+            if not is_valid_environment_name(name):
                 raise ServiceError("Environment name must contain letters, digits, hyphens and underscores.")
             if session.scalar(select(SandboxRequest.id).where(func.lower(SandboxRequest.environment_name) == name.lower())) is not None:
                 raise ConflictError("Environment name is already in use.")

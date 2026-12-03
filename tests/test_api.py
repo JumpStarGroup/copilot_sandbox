@@ -556,41 +556,114 @@ def test_resource_access_and_manual_readiness_require_authorized_actor(app, monk
             request_id=application.id,
             owner_user_id=owner.id,
             environment_name="owner-env-sandbox",
-            azure_sandbox_id="test-sandbox",
+            azure_sandbox_id="Azure-Sandbox-Example-2",
             provisioning_status="completed",
             lifecycle_status="running",
             readiness_status="manual_verification_required",
+            diagnostic_details="administrator-only diagnostic",
+            pat_credential_name="private-credential-reference",
         )
         db.add(resource)
         db.commit()
         resource_id = resource.id
 
+    detail_path = f"/api/v1/resources/{resource_id}"
+    list_path = "/api/v1/resources"
+
+    def assert_private_response(response, status):
+        assert response.status_code == status
+        assert response.headers["Cache-Control"] == "no-store"
+        assert "Cookie" in response.vary
+        return response.json
+
+    anonymous = app.test_client()
+    assert_private_response(anonymous.get(detail_path), 401)
     outsider = app.test_client()
     outsider_me = login(outsider, monkeypatch, "other", 3)
-    assert outsider.get(f"/api/v1/resources/{resource_id}").status_code == 404
-    assert outsider.post(
-        f"/api/v1/resources/{resource_id}/stop", headers={"X-CSRF-Token": outsider_me["csrf"]}
-    ).status_code == 404
+    assert assert_private_response(outsider.get(list_path), 200) == []
+    assert assert_private_response(outsider.get(detail_path), 404) == {"error": "not_found"}
+    assert assert_private_response(outsider.post(
+        f"{detail_path}/stop", headers={"X-CSRF-Token": outsider_me["csrf"]}
+    ), 404) == {"error": "not_found"}
 
     admin = app.test_client()
     admin_me = login(admin, monkeypatch, "reviewer", 4)
-    assert admin.get(f"/api/v1/resources/{resource_id}").status_code == 200
-    assert admin.post(
-        f"/api/v1/resources/{resource_id}/stop", headers={"X-CSRF-Token": admin_me["csrf"]}
-    ).status_code == 403
+    admin_detail = assert_private_response(admin.get(detail_path), 200)
+    assert assert_private_response(admin.get(list_path), 200) == []
+    admin_list = admin.get("/api/v1/admin/resources?created_only=true")
+    admin_item, = assert_private_response(admin_list, 200)
+    assert admin_list.headers["X-Total-Count"] == "1"
+    assert_private_response(admin.post(
+        f"{detail_path}/stop", headers={"X-CSRF-Token": admin_me["csrf"]}
+    ), 403)
 
     owner_client = app.test_client()
     owner_me = login(owner_client, monkeypatch, "owner", 2)
-    assert owner_client.post(
-        f"/api/v1/resources/{resource_id}/readiness-confirmation",
+    owner_item, = assert_private_response(owner_client.get(list_path), 200)
+    owner_detail = assert_private_response(owner_client.get(detail_path), 200)
+    with Session(app.extensions["db_engine"]) as db:
+        resource = db.get(SandboxResource, resource_id)
+        assert resource.operation_type is None
+        assert resource.readiness_status == "manual_verification_required"
+        assert db.query(AuditEntry).filter_by(target_id=resource_id).count() == 0
+
+    confirmed = assert_private_response(owner_client.post(
+        f"{detail_path}/readiness-confirmation",
         headers={"X-CSRF-Token": owner_me["csrf"]},
         json={"confirmed": True, "reason": "Connected from my Copilot client"},
-    ).status_code == 200
+    ), 200)
+    for data in (admin_detail, admin_item, owner_item, owner_detail, confirmed):
+        assert data["id"] == resource_id
+        assert data["azure_sandbox_id"] == "Azure-Sandbox-Example-2"
+        assert data["sandbox_creation_status"] == "created"
+        assert "pat_credential_name" not in data
+    for data in (admin_detail, admin_item):
+        assert data["diagnostic_details"] == "administrator-only diagnostic"
+    for data in (owner_item, owner_detail, confirmed):
+        assert not {"owner_user_id", "diagnostic_details", "failed_operation_type", "raw_lifecycle_status"} & data.keys()
     with Session(app.extensions["db_engine"]) as db:
         resource = db.get(SandboxResource, resource_id)
         assert resource is not None
         assert resource.readiness_status == "ready"
         assert db.query(AuditEntry).filter_by(action="manual_readiness_confirmed").count() == 1
+
+
+@pytest.mark.parametrize(
+    ("saved_id", "changes", "expected_id", "expected_status"),
+    [
+        (None, {}, None, "not_created"),
+        (None, {"operation_type": "activate", "operation_stage": "create_in_flight"}, None, "creating"),
+        (None, {"provisioning_status": "needs_reconciliation", "failed_operation_type": "create"}, None, "unknown"),
+        ("  \t", {}, None, "not_created"),
+        (" Azure-Sandbox-History-2 ", {"lifecycle_status": "deleted"}, " Azure-Sandbox-History-2 ", "deleted"),
+    ],
+)
+def test_resource_serializes_saved_association_without_rewriting_history(
+    app, client, monkeypatch, caplog, saved_id, changes, expected_id, expected_status,
+):
+    login(client, monkeypatch)
+    with Session(app.extensions["db_engine"], expire_on_commit=False) as db:
+        owner = db.scalar(select(User).where(User.github_id == 2))
+        application = SandboxRequest(user_id=owner.id, purpose="build", status="approved")
+        db.add(application)
+        db.flush()
+        resource = SandboxResource(
+            request_id=application.id, owner_user_id=owner.id, environment_name="Owner_SandBox_Env-2",
+            azure_sandbox_id=saved_id, **changes,
+        )
+        db.add(resource)
+        db.commit()
+        resource_id = resource.id
+
+    reply = client.get(f"/api/v1/resources/{resource_id}")
+    assert reply.status_code == 200
+    assert reply.json["environment_name"] == "Owner_SandBox_Env-2"
+    assert reply.json["azure_sandbox_id"] == expected_id
+    assert reply.json["sandbox_creation_status"] == expected_status
+    warnings = [record.getMessage() for record in caplog.records if "blank_azure_sandbox_id" in record.getMessage()]
+    assert warnings == ([f"resource={resource_id} reason=blank_azure_sandbox_id"] if saved_id == "  \t" else [])
+    with Session(app.extensions["db_engine"]) as db:
+        assert db.get(SandboxResource, resource_id).azure_sandbox_id == saved_id
 
 
 def test_create_reconciliation_requires_admin_confirmation_and_preserves_original_operation(app, monkeypatch):
@@ -630,8 +703,12 @@ def test_create_reconciliation_requires_admin_confirmation_and_preserves_origina
     }).status_code == 400
     response = admin.post(path, headers=headers, json={"confirmed": True, "azure_sandbox_id": "candidate"})
     assert response.status_code == 202
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "Cookie" in response.vary
     assert response.json["operation_type"] == "reconcile_create"
     assert response.json["provisioning_status"] == "needs_reconciliation"
+    assert response.json["azure_sandbox_id"] is None
+    assert response.json["sandbox_creation_status"] == "unknown"
     assert admin.post(path, headers=headers, json={
         "confirmed": True, "azure_sandbox_id": "candidate",
     }).status_code == 409

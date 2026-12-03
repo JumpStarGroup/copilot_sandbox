@@ -1,6 +1,15 @@
 # Copilot Sandbox Control — PoC
 
-项目目标与验收范围见 [设计文档](docs/design.md)。平台通过 Azure REST API 操作 ACA Sandbox，**不依赖 Azure CLI**。
+项目目标与验收范围见 [设计文档](docs/design.md)。平台运行时通过 Azure REST API 操作 ACA Sandbox，**运行时不依赖 Azure CLI**；下文的 Azure 部署脚本需要 Azure CLI。
+
+Sandbox ID 展示／复制及新建 Labels 按 [双向关联技术设计](docs/design/design-environment-sandbox-correspondence.md) v1.3 第 13 节实现；lifecycle 定制后置。本机源码变更不代表已部署或已在 Azure 核验。
+
+**使用入口**
+
+- [本机 HTTP PoC 启动](#local-http-start)：在本机运行网站。
+- [新 Azure 环境首次部署](#aca-new-environment)：统一入口，手动分阶段运行 Azure CLI，不依赖 GitHub Actions。
+- [原 PoC 部署与诊断记录](#aca-prerequisites)：仅针对原资源；已有环境不要重跑首发。
+- [Azure 只读权限检查](#azure-readonly-check)：仅检查 Sandbox Group 数据面，不是部署流程。
 
 ## 当前状态
 
@@ -44,6 +53,10 @@ Sandbox 因空闲自动暂停等原因在平台外发生状态变化时，所有
 
 管理员列表保留数组及旧默认分页/未过滤行为；新增 `X-Total-Count` 和 `Cache-Control: no-store`。新页面必须使用兼容 API，缺少总数头时明确失败，不降级为当前页筛选。列表读取不触发 Azure 探测或业务写入。
 
+资源所有者和管理员在详情可查看完整 environment 名称、平台资源 ID，并复制已保存的 Azure Sandbox ID；未分配或待对账时不会用其他 ID 代替。已删除资源的 ID 仅供历史查询。查看和复制不查询 Azure。拥有 Azure 权限的管理员须先按部署记录确认目标 Sandbox Group，再在门户按 ID 或 Labels 查找并核对完整值；Labels 不能证明资源归属。
+
+标准和 PAT preset 的新建请求在原 `platform-resource`、`platform-operation` 外，发送 `environment-name`（完整原名称）和 `type=copilot cli` 两个数据平面 Labels，不是 ARM Tags。既有资源不会被回填或修改，创建结果未知仍先对账；Azure 是否接受并保存这四个 Labels 待隔离环境核验。
+
 创建结果不确定时，管理员可在“全部申请”的关联资源详情中提交**已通过 Azure 操作记录独立核实归属**的现有 Sandbox ID。worker 只在同一 Sandbox Group 内读取候选资源，核对 ID、平台资源标签、原创建操作标签以及稳定运行状态；匹配后关联资源并保留待初始化状态，不表示 host 已就绪。标签只是关联线索，不证明资源归属。此流程不会根据空列表或未找到结果认定资源不存在，也不会自动重试创建。停止、恢复、初始化或删除结果不确定时的管理员对账操作尚未实现，需保留状态并人工处理。
 
 本机 Copilot CLI 1.0.113 将 `--environment-host` 报告为已改名的参数，并接受 `--host-environment`；Sandbox 中应以其实际 CLI 版本和镜像验证结果为准。
@@ -62,6 +75,8 @@ git remote -v
 `.gitignore` 忽略各级目录中的 `.env` 及其副本、环境配置变体、私钥和本地证书目录、依赖目录、缓存、构建产物、测试覆盖率、本地数据库、备份及日志。根目录的 `.env.example` 作为配置模板保留，只能填写占位值，不能放真实凭据；`frontend/package-lock.json` 应纳入版本管理，保证 `npm ci` 可复现。Docker 构建上下文也排除环境配置及其副本。
 
 首次暂存前人工检查候选文件，特别是配置模板、源码和文档中是否含凭据或不宜分享的测试信息。忽略规则不是密钥扫描，也不能阻止 `git add -f` 强制添加；对已跟踪的文件同样不生效。今后如误提交凭据，应先撤销或轮换，再处理 Git 历史，不能仅补充忽略规则。
+
+<a id="local-http-start"></a>
 
 ## 本机 HTTP PoC 启动
 
@@ -109,7 +124,554 @@ PAT 测试路径使用此前手工成功的最简 Copilot preset 请求，仅发
 
 反向代理对登录、Copilot 授权及激活接口做基础 IP 限流，访问日志不记录 URL 查询参数。OAuth 回调的代理错误日志被关闭以避免泄露授权码，失败仍会以 HTTP 状态码和不含查询参数的访问日志呈现；生产部署需要单独评审限流和日志策略。
 
+<a id="aca-new-environment"></a>
+
+## 新 Azure 环境首次部署
+
+使用 [统一入口](scripts/azure/First-AcaEnvironment.ps1) 在 Windows PowerShell 5.1 或 PowerShell 7 中逐阶段执行。`Plan` 和 `Verify` 只读；其余阶段需要对应环境的写入或 Job 执行授权。**不要把这套首发流程用于已有环境升级。**
+
+先准备已登录的 Azure CLI、可用的 Bicep 和 `containerapp` 扩展，以及获准的公有 Azure 订阅、区域和预算。执行人需要相应的资源部署、ACR 构建、角色分配及 Job 启动权限；不启用 ACR 管理员账户。准备此环境专用的测试 Sandbox Group、获准镜像和 GitHub OAuth App；脚本不会创建或接管它们。从仓库根目录执行：
+
+```powershell
+Copy-Item .\infra\aca-new-target.example.json .\.azure\new-environment.target.json
+Copy-Item .\infra\aca-first.settings.example.json .\.azure\new-environment.settings.json
+
+# 先编辑 target JSON：订阅 UUID、Azure 区域、3–12 位小写字母/数字前缀（字母开头）。
+$target = '.\.azure\new-environment.target.json'
+$settings = '.\.azure\new-environment.settings.json'
+.\scripts\azure\First-AcaEnvironment.ps1 -TargetFile $target -Phase Plan
+```
+
+不要用同一订阅和区域下已占用的前缀。脚本根据订阅、区域和前缀派生资源名称；每次执行都显式限定订阅，不修改 `az` 默认上下文。保持同一份目标 JSON，迁移候选创建后也保持同一份应用源码，直到 `Verify` 通过。
+
+| 阶段 | 执行结果与放行条件 |
+|---|---|
+| `Plan` | 核对订阅、区域、资源提供程序、ACR 名称和 MySQL 规格；目标组已存在时仅列出资源。不能据此认定配额、策略、权限或域名已可用。 |
+| `Infra` | 新建专用资源组，再由 Bicep 创建 VNet、ACR、日志工作区、ACA 环境和私网 MySQL；不创建 Key Vault、Job 或应用。先核对 ARM what-if，预期只有新建资源。完成后输出 OAuth 回调地址。若组织策略要求额外网络配置（例如 NSG），先由平台管理员评审，不要套用原 PoC 的特例。 |
+| `PrepareBootstrap` | 构建并固定账号初始化镜像，创建 `job-mysql-bootstrap` 和独立身份，**不启动**。核对 what-if 和下表的三个安全提示。 |
+| `Bootstrap` | 人工核对该 Job 的 Secrets 后加 `-ConfirmSecretsReady`；只执行一次账号初始化，不建业务表。 |
+| `PrepareMigration` | 确认账号初始化成功后，构建后端和 Web 镜像并固定 digest，创建身份和 `job-sandbox-first-migration`；**不启动**。 |
+| `Migrate` | 核对迁移 Job 自己的 Secret 后加 `-ConfirmSecretsReady`；空库建表并验证预期版本与表。 |
+| `Deploy` | 先完成下述 OAuth 和 Group 准备，再传 `-SettingsFile $settings`。what-if 预期仅新建 API、worker、Web；使用已迁移候选，不重新构建或建表。 |
+| `Verify` | 对同一首发候选只读核对 digest、活动健康 revision、Web 流量，以及 HTTPS 首页、`/healthz`、`/api/health` 和数据库状态。OAuth 登录和业务流程另行人工验收。 |
+
+上一步明确成功后再执行下一条，**不要整段粘贴执行**：
+
+```powershell
+.\scripts\azure\First-AcaEnvironment.ps1 -TargetFile $target -Phase Infra
+.\scripts\azure\First-AcaEnvironment.ps1 -TargetFile $target -Phase PrepareBootstrap
+.\scripts\azure\First-AcaEnvironment.ps1 -TargetFile $target -Phase Bootstrap -ConfirmSecretsReady
+.\scripts\azure\First-AcaEnvironment.ps1 -TargetFile $target -Phase PrepareMigration
+.\scripts\azure\First-AcaEnvironment.ps1 -TargetFile $target -Phase Migrate -ConfirmSecretsReady
+# 配置云端 OAuth 与 Sandbox Group 授权后：
+.\scripts\azure\First-AcaEnvironment.ps1 -TargetFile $target -Phase Deploy -SettingsFile $settings
+.\scripts\azure\First-AcaEnvironment.ps1 -TargetFile $target -Phase Verify
+```
+
+**OAuth 与 Group：** 用 `Infra` 打印的 HTTPS 网站地址和 `/api/auth/callback` 配置本环境专用的 GitHub OAuth App。填写 settings JSON 中的 OAuth Client ID、管理员 GitHub 登录名、目标测试 Sandbox Group 和镜像配置。`PrepareMigration` 创建身份后，由授权人员只在该 Group 上向 `id-sandbox-api`、`id-sandbox-worker` 授予 `Container Apps SandboxGroup Data Owner`；不要授给迁移或 Web 身份，也不要扩大到资源组或订阅。settings JSON 中的 Group 可以在单独的订阅；它不是首发资源组。
+
+**密码与连接字符串：** `.env` 只用于本机，从不读取或上传。两份 JSON 都只放非秘密设置。仅在 Azure CLI **securestring 提示**中输入秘密；what-if 后若重复询问，填同一个值。URL 形如 `mysql+pymysql://<账号>:<密码>@<Infra 打印的 MySQL 主机>:3306/sandbox`，不要添加 TLS 查询参数；使用两个不同的长 URL 安全密码。数据库保持私网并强制 TLS。
+
+| 阶段 | 安全提示及保存位置 |
+|---|---|
+| `Infra` | `administratorLoginPassword`：`sandboxadmin` 的新密码，由 MySQL 接收。 |
+| `PrepareBootstrap` | `mysqlAdminPassword`（同上）、`appDatabaseUrl`（`sandbox_app`）、`migrationDatabaseUrl`（`sandbox_migrator`）：`job-mysql-bootstrap` 的三个原生 Secrets。 |
+| `PrepareMigration` | `migrationDatabaseUrl`（同一个 `sandbox_migrator` URL）：**迁移 Job 自己的** `migration-database-url`，不是初始化 Job 里的同名 Secret。 |
+| `Deploy` | `appDatabaseUrl`（同一个 `sandbox_app` URL，API 与 worker 各持有一份）；`appSecret`、`jwtSecret`（两个不同且至少 32 字符的新值）、`githubClientSecret`（本环境 OAuth App，后三项仅 API）。 |
+
+**失败处理：** 若 ARM 预览出现非预期修改或删除，拒绝继续。`Infra` 在 what-if 之前已经创建资源组；拒绝或失败都可能留下部分状态。各准备阶段可能留下 ACR 镜像或身份；不要自动重跑、覆盖或清理。Job 一旦启动，即使脚本超时也先核对实际执行，不再次启动。若 ARM 首发已成功但公网检查失败，排查后只运行 `Verify`；已有应用时 `Deploy` 会拒绝覆盖。
+
+本章不含 GitHub Actions、增量部署或回滚。真实订阅内首发仍需由获授权操作者验证。
+
+<a id="aca-prerequisites"></a>
+
+## 原 PoC：Azure 云端部署准备记录
+
+本章及后续 ACA-1 至 ACA-5 记录原 PoC 的固定目标和人工恢复步骤，不适用于新环境。
+原 PoC 已上线，不要重跑下列创建与初始化命令。新环境使用[统一入口](#aca-new-environment)。
+
+### ACA 数据库 TLS 配置
+
+云端 API、worker 和 Alembic 共享数据库 TLS 连接策略。使用
+`mysql+pymysql://...`，并在三个进程中设置 `DATABASE_TLS_REQUIRED=true`；
+使用系统 CA、验证证书及主机名，最低 TLS 1.2。如需要指定受信任的 CA
+文件，设置 `DATABASE_TLS_CA_FILE` 为容器内可读路径。不要在连接 URL 中
+添加 `ssl_*` 查询选项，也不要关闭服务器的 `require_secure_transport`。
+CA 加载失败或配置不一致时明确启动失败。
+
+TLS 模式的数据库连接/读取/写入超时分别为 5/10/10 秒；这是单次数据库
+调用限制，不是 worker 阶段整体 deadline。未设置 TLS 开关时保留原本机
+连接行为，不修改现有 Compose、数据库、运行镜像或服务。
+
+详细实现和未完成项见 [云部署开发记录](docs/development/dev-aca-cloud-deployment.md)。
+各阶段的真实验证证据以该记录为准；数据库 TLS/建表成功不代表网站、
+安全升级控制协议或自动发布已验证。
+
+### 第一批 ACA 基础资源（由人类执行）
+
+[资源脚本](scripts/azure/New-AcaFoundation.ps1) 固定使用已确认的 Azure
+订阅和 `southeastasia`，默认前缀 `sandbox`。先运行默认只读预检；
+明确接受 ACR/日志/托管网络可能产生的费用后，才加 `-Create`：
+
+```powershell
+.\scripts\azure\New-AcaFoundation.ps1
+.\scripts\azure\New-AcaFoundation.ps1 -Create
+```
+
+第一批只有独立资源组、ACR Basic、Log Analytics（30 天）、空 Key Vault、
+全新 VNet/子网及 Consumption workload profile ACA Environment，创建模式
+按需注册这些服务的 provider。不部署网站，不创建 MySQL、Sandbox Group、
+应用身份或 RBAC，不写入秘密；MySQL 子网仅预留。日志通过 Azure Monitor
+诊断设置路由到 Log Analytics，不读取或传递 workspace shared keys。
+第一批曾创建空 Key Vault；2026-12-01 起按用户决定不再使用它，当前初始化
+及后续应用秘密改用 ACA 原生 Secrets。不要重跑第一批脚本或删除已有 Vault。
+
+不要并行运行或在失败后直接重跑。已有资源组/名称冲突或任何命令失败时脚本
+停止，不覆盖现有资源、不自动删除部分创建的资源。若执行策略阻止脚本，
+先按组织策略处理，不使用全局策略修改或 `ExecutionPolicy Bypass` 绕过。
+预检通过不代表写权限、policy、配额或应用部署就绪；实际创建结果需另行核对。
+
+### 第二批私网 MySQL（由人类执行）
+
+第一批完成后，使用 [MySQL 资源脚本](scripts/azure/New-AcaMySql.ps1) 和
+[Bicep 模板](infra/aca-mysql.bicep)，依次执行：
+
+```powershell
+.\scripts\azure\New-AcaMySql.ps1
+.\scripts\azure\New-AcaMySql.ps1 -Create
+```
+
+规格为 MySQL 8.4/Burstable B1ms（1 vCore/2 GiB）、存储 20 GiB（服务最低值），
+自动增长关闭、无 HA、本地备份保留 7 天；实际数据小于 5 GiB 不代表可配置
+5 GiB 存储。Burstable 仅作低负载 PoC，CPU 积分耗尽会降速；磁盘满有风险，
+容量增长需人工确认。数据库、存储、备份和私有 DNS 可能计费。
+
+创建模式先委派本任务的空 MySQL 子网，再由 Azure CLI 安全提示输入至少
+16 字符的管理员密码，并展示 Provider 级 ARM what-if，等待人类确认。
+CLI 可能在确认 what-if 后再次提示输入密码；每次都输入同一完整密码，不留空。
+密码输入不回显是正常现象。模板拒绝少于 16 字符的输入，不降低此要求。
+密码只在私人终端输入并自行安全保存，不写参数文件、命令参数或聊天。
+缺少 Bicep 时脚本停止，不安装或升级共享工具；按组织策略处理工具权限。
+
+仅创建私有 DNS/本批 VNet 链接、私网 MySQL、空 `sandbox` 数据库和强制
+secure transport，不开放公网、不创建应用业务/迁移账户、不运行 Alembic。
+不要把管理员密码配置成应用 `DATABASE_URL`。本机通常无法直连私网数据库，
+后续 SQL/账户/迁移/TLS 验证需从获准的 VNet 内执行。
+
+已有目标资源或占用子网即停止，不覆盖未知配置。拒绝 what-if 或部署失败
+可能保留已委派子网/部分资源；不要直接重跑或自动删除。成功信息仅证明管理面
+配置回读，不代表 SQL 连通、TLS 握手、迁移或网站已验收。数据库业务账户/
+迁移账户、ACA Secrets 和应用身份权限另行确认。
+
+本任务已确认保留现有 `vnet-sandbox-sea-mysql-nsg-southeastasia`。子网带有
+该 NSG 时必须显式使用选项；脚本逐次核验固定 ID、本任务标签、仅关联
+MySQL 子网、Succeeded 且无自定义规则，不修改或删除 NSG。未知 NSG、
+规则/关联变化或子网占用仍停止；选项不是通用绕过检查。
+
+```powershell
+.\scripts\azure\New-AcaMySql.ps1 -UseReviewedMysqlNsg
+.\scripts\azure\New-AcaMySql.ps1 -UseReviewedMysqlNsg -Create
+```
+
+已存在正确 MySQL 委派时不重复更新子网；部署前再次核验委派和 NSG
+关联未变。默认预检不创建任何资源，创建模式仍等待 ARM what-if 人类确认。
+
+### 初始化 MySQL 账户（由人类执行）
+
+服务器和空 `sandbox` 库已创建。初始化账户使用一次性 ACA Manual Job，从
+现有 VNet 连接私网 MySQL；这一步只验证 TLS 并创建两个独立账户，不运行
+Alembic、不部署或启动应用。公网保持关闭。
+
+**不再使用 Key Vault，也不需要预先在任何 Vault 创建秘密。** 准备好下面
+三项值并保存在自己的密码管理器中；执行 `-Prepare` 时在 Azure CLI 的隐藏
+输入提示中填写，脚本会直接配置初始化 Job 的 ACA 原生 Secrets：
+
+| CLI 安全提示参数 | ACA Secret 名称 | 输入的值 |
+| --- | --- | --- |
+| `mysqlAdminPassword` | `mysql-bootstrap-admin` | 创建 MySQL 时已有的管理员密码 |
+| `appDatabaseUrl` | `mysql-app-database-url` | `mysql+pymysql://sandbox_app:<URL-safe-random-password>@mysql-sandbox-286c0155.mysql.database.azure.com:3306/sandbox` |
+| `migrationDatabaseUrl` | `mysql-migration-database-url` | `mysql+pymysql://sandbox_migrator:<different-URL-safe-random-password>@mysql-sandbox-286c0155.mysql.database.azure.com:3306/sandbox` |
+
+应用与迁移使用不同的长随机密码；为避免 URL 转义错误，可使用十六进制随机
+值，例如在私人终端分别运行两次 `python -c "import secrets; print(secrets.token_hex(32))"`。
+替换占位符时去掉 `< >`；两个账号尚未建立，由初始化 Job 使用这些密码创建。
+两个连接串指向同一个 `sandbox` 库，迁移账号用于建表/改表，不是第二个数据库。
+管理员密码须为原有值，不能随机替换。不要把秘密放进命令参数、文件、聊天或日志；
+不要开启 Azure CLI debug 或终端录制。
+
+先确保 MySQL 为 `Ready`（如果已停止，由获授权操作者启动后等待就绪）。
+首次准备且初始化 Job/身份尚不存在时，在仓库根目录运行：
+
+```powershell
+.\scripts\azure\Initialize-AcaMySql.ps1
+.\scripts\azure\Initialize-AcaMySql.ps1 -Prepare
+```
+
+`-Prepare` 先编译 [Job 模板](infra/aca-mysql-bootstrap.bicep)，在专用构建上下文
+构建并推送隔离镜像，为一次性 Job 创建身份，仅授予该 ACR 的 `AcrPull`。
+然后 CLI 请求上述三个 secureString 参数，显示仅资源 ID 的 what-if；应只有
+`job-mysql-bootstrap` 新建。接受后创建 Manual Job，**不会启动**。
+CLI 可能在 what-if 确认后再次请求秘密，每次输入同一完整值。拒绝或失败会保留
+已构建镜像/身份/角色，不自动回退或重跑。操作者需有本批 ACR build、身份、
+定范围 RBAC 和 ARM/Job 创建权限；不再要求 Key Vault 权限。
+
+若确认部署后出现 `trigger:properties.configuration.triggerType was unexpected at this time.`，
+这是旧脚本的 Windows `az.cmd` 查询兼容性问题，不代表部署失败。更新后的脚本
+已避免该查询中的括号。**不要重跑 `-Prepare` 或重新填写秘密**；先无参数运行
+`.\scripts\azure\Initialize-AcaMySql.ps1`。发现已有 Job 时，此模式只读核验
+配置、镜像 digest、ACR 拉取权限和无执行历史，不创建资源、不启动 Job。
+检查通过后才进入下面的单次运行；已有执行记录或配置不符时停止并核查。
+
+准备完成后，脚本核验 Job 的原生秘密名称、`secretRef`、固定 digest 及执行限制，
+不调用 `listSecrets`，不读回秘密值。确认填写正确且配置符合预期，再单次运行：
+
+```powershell
+.\scripts\azure\Initialize-AcaMySql.ps1 -Run -ConfirmSecretsReady
+```
+
+`-Prepare` 拒绝已有身份、Job 或镜像仓库；`-Run` 拒绝已有执行记录。
+执行失败、超时或结果未知时
+保留现场，**不要重跑**。成功只表示私网 DNS/TLS/账户连通验证通过；此脚本
+不修改 schema。应用账户只有 `sandbox` 库 DML 权限；迁移账户的 DDL/DML
+权限也限定在该库。现有 `alembic head` 尚未包含待实现的 worker 升级控制协议；
+后文已获批准的首次部署可以迁移当前业务表，但不能据此宣称安全升级协议已完成。
+
+**仅针对已核对的密码重复校验失败：** 若唯一执行的容器日志明确显示
+`The application and migration credentials must be distinct.`，且执行的仍是
+本仓库审核过的初始化镜像，此检查在连接数据库之前进行，没有执行账号 SQL。
+由持有秘密的操作者在 `job-mysql-bootstrap` 的 Secrets 中修改
+`mysql-migration-database-url`：只将 `sandbox_migrator` 的密码替换为另一个
+独立生成并私下保存的 URL-safe 随机密码，保留用户名、主机、端口和库名。
+保存后在同一个 Job 中手动启动**一次**，观察新执行；不要重跑 Prepare、
+删除旧执行记录或反复调用 Run。此恢复仅适用于上述已确认的连接前失败；
+其他错误、SQL 阶段失败或结果未知仍须先核查，不能据此重跑。
+
+ACA Secrets 只属于所在的 App/Job，**不会在它们之间自动共享**。后续 API、
+worker 各自配置相同的应用连接串，Alembic Job 单独配置迁移连接串，并用
+`secretRef` 注入 `DATABASE_URL`；迁移 Job 不接收管理员密码。当前初始化
+Job 使用 `MIGRATION_DATABASE_URL` 仅用于创建迁移账号，不代表 Alembic 已执行。
+
+成功并复核证据后，由获授权操作者删除一次性初始化 Job，连同其原生秘密一起
+移除；不要删除或丢失密码管理器中的两个长期账号连接串。脚本不自动执行清理。
+初始化身份只用于镜像拉取，无 Key Vault 角色。已有 Vault 不再访问或修改。
+ACA 的 `listSecrets` 权限可读出秘密，Job 启动权限也可能通过模板覆写使用秘密，
+因此仍须限制管理和启动权限；参见 [ACA 秘密管理](https://learn.microsoft.com/en-us/azure/container-apps/manage-secrets)。
+
+<a id="aca-first-deployment"></a>
+
+## Azure Container Apps 首次部署
+
+账号初始化成功后使用 [首次部署脚本](scripts/azure/Deploy-AcaFirst.ps1)。
+用户已批准本轮先部署完整测试系统；后续安全升级、维护/drain 和 Actions 双审批
+另行完成。**本脚本只允许首次创建，目标应用已存在就拒绝更新**。失败/超时
+保留现场，不重跑 Prepare/Migrate、删除历史或用门户反复启动迁移。
+
+本章步骤统一以 **ACA-1 至 ACA-5** 标识，不与本机启动的编号混用：
+
+| 步骤 | 操作 | 完成标志 |
+| --- | --- | --- |
+| [ACA-1：准备镜像与建表 Job](#aca-step-1) | `-Prepare` | 两个镜像和迁移 Job 已创建，尚未执行 SQL |
+| [ACA-2：创建业务表](#aca-step-2) | `-Migrate -ConfirmSecretsReady` | 输出 `First migration succeeded`，版本与表集合已验证 |
+| [ACA-3：配置网站](#aca-step-3) | 填写非秘密 JSON，创建独立云端 OAuth App | 占位符已替换，OAuth Client ID 已填，Client Secret 已私存 |
+| [ACA-4：授权测试 Sandbox Group](#aca-step-4) | 给 API/worker 身份授予精确 Group 权限 | 两个身份均有该测试 Group 的指定数据面角色 |
+| [ACA-5：部署并验证网站](#aca-step-5) | `-Deploy -SettingsFile ...` | 三应用就绪，公网 HTTPS 首页与 API/数据库健康检查通过 |
+
+**若你已看到建表成功输出，现在从 [ACA-3](#aca-step-3) 开始。**
+先完成 **ACA-3 的普通配置/OAuth** 和 **ACA-4 的 Group 授权**，
+再执行 **ACA-5 的部署命令**；ACA-5 本身就是部署，不是部署前置步骤。
+不要再次运行 ACA-1、ACA-2 或账号初始化。
+
+以下命令均在项目根目录执行。本批候选由 Windows PowerShell 5 构建，
+请沿用原 Windows PowerShell 终端（`powershell.exe`），不要切换到 `pwsh`。
+现有源码清单排序在两 shell 间有差异，换 shell 会被源码哈希门禁拒绝；
+不要绕过或改写候选哈希。
+
+<a id="aca-configuration"></a>
+
+### 配置存放位置：本机 `.env` 不上传
+
+`.env` 只供本机 Compose 使用。首发构建从允许列表复制源码到隔离临时目录，
+不包含 `.env`/副本、Git、测试和证据；不会读取其中的值。云端普通参数来自
+[独立 JSON 模板](infra/aca-first.settings.example.json)，秘密在 CLI 安全提示中
+输入，模板将它们写到对应 App/Job 的 **ACA Secrets**，再用 `secretRef` 注入
+容器。不是上传 `.env`，也不是自动复制初始化 Job 的秘密。
+
+| 配置 | 云端使用者及位置 |
+| --- | --- |
+| `DATABASE_URL`（`sandbox_migrator`） | `job-sandbox-first-migration` 的 `migration-database-url` Secret；仅建表 Job 使用 |
+| `DATABASE_URL`（`sandbox_app`） | API 与 worker 各自的 `app-database-url` Secret；部署时只输入一次，由模板分别配置 |
+| `APP_SECRET`、`JWT_SECRET` | 仅 API 的 `app-secret`、`jwt-secret` Secrets；云端各生成独立的 32+ 字符随机值，不复用本机值 |
+| `GITHUB_CLIENT_SECRET` | 仅 API 的 `github-client-secret` Secret；必须属于独立的云端 OAuth App |
+| `GITHUB_CLIENT_ID`、`ADMIN_GITHUB_LOGINS` | JSON 的 `githubClientId`、`adminGithubLogins`；作为 API 普通环境变量 |
+| 目标 Group 的订阅/资源组/组名/区域 | JSON 的 `sandboxSubscriptionId`、`sandboxResourceGroup`、`sandboxGroup`、`sandboxRegion`；注入 API/worker |
+| 标准 Sandbox 的镜像、公共标记、CPU/内存、空闲时间 | JSON 对应 `sandboxDiskImage`、`sandboxDiskImagePublic`、`sandboxCpu`、`sandboxMemory`、`sandboxIdleSeconds`；注入 worker，CPU/内存必须同时设置或同时为空 |
+| `PUBLIC_BASE_URL`、`COOKIE_SECURE` | 模板自动配置为 web 的 ACA HTTPS origin、`true`；不是本机 `127.0.0.1` |
+| `AZURE_AUTH_MODE`、`AZURE_MANAGED_IDENTITY_CLIENT_ID` | 自动配置为 `managed_identity` 和该应用自己的身份；不使用本机 `AZURE_CLIENT_SECRET`/服务主体 |
+| `DATABASE_TLS_REQUIRED` | API、worker、迁移 Job 固定为 `true`，系统 CA/主机名校验开启 |
+| `APPROVAL_ONLY`、`PAT_ACTIVATION_AVAILABLE` | API 固定 `false`、`true`；保留现有 PAT 功能，Device Flow 不启用、不配置 `DEVICE_CODE_KEY` |
+| MySQL root/admin 密码、本机 MYSQL_*、WEB_*、TLS 证书路径 | **不配置到云端应用**；网站证书由 ACA 管理，应用不使用数据库管理员 |
+
+门户中可在**各应用/Job 的 Secrets** 查看秘密名称，在 **Containers → 环境变量**
+查看普通值或 Secret 引用。`-Prepare` 成功后配置迁移 Job，`-Deploy` 成功后配置
+三应用；仅生成脚本和模板不代表实际配置已写入 Azure。对应步骤成功执行后，
+无须手动逐个重复录入。Secrets
+不跨 App/Job 共享，也不随 revision 回退；修改连接串并不会修改 MySQL 账户密码。
+网站上线后的配置/密码轮换属于受控更新，不要绕过当前首发脚本的拒绝更新保护。
+
+<a id="aca-step-1"></a>
+
+### ACA-1：准备镜像与建表 Job（不执行 SQL）
+
+先运行默认只读模式，它会给出固定网站地址和 OAuth 回调地址：
+
+```powershell
+.\scripts\azure\Deploy-AcaFirst.ps1
+.\scripts\azure\Deploy-AcaFirst.ps1 -Prepare
+```
+
+`-Prepare` 构建并固定 backend/web 两个 Linux/amd64 镜像，创建四个独立拉取身份，
+仅授予本任务 ACR 的 AcrPull，再经 ResourceIdOnly what-if 创建手动迁移 Job。
+提示 `migrationDatabaseUrl` 时输入自己保存的**最新** `sandbox_migrator` 连接串
+（不是最初密码重复的旧值，不是 app/admin 连接串）。不要发给助手。
+CLI 可能再次安全提示，每次输入同一完整值。当前只应新建一个迁移 Job，不启动应用。
+
+<a id="aca-step-2"></a>
+
+### ACA-2：创建业务表
+
+```powershell
+.\scripts\azure\Deploy-AcaFirst.ps1 -Migrate -ConfirmSecretsReady
+```
+
+迁移镜像先检查目标/账号/TLS、固定 revision 及空库（无表和视图），再执行
+`0001_initial` 至 `0004_pat_credential`，验证当前版本和完整表集合。创建
+`users`、`sandbox_requests`、`sandbox_resources`、`audit_events` 及
+`alembic_version`。仅成功才继续；失败/未知不重试、不部署应用、不执行 downgrade。
+该命令不是此前已成功的账号初始化 Job，**不要重新启动 `job-mysql-bootstrap`**。
+
+成功后进入 [ACA-3](#aca-step-3)，不要再次迁移。失败则停止；
+只有已核实的连接串解析错误才参考 [迁移连接串故障排查](#aca-invalid-url-recovery)，
+不能直接重复命令。
+
+<a id="aca-step-3"></a>
+
+### ACA-3：配置网站（非秘密 JSON 与云端 OAuth）
+
+#### ACA-3.1：创建并填写配置副本
+
+```powershell
+if (Test-Path .\.azure\first-deployment.settings.json) { throw '配置已存在，请编辑原文件，不要覆盖。' }
+Copy-Item .\infra\aca-first.settings.example.json .\.azure\first-deployment.settings.json
+```
+
+只在目标文件不存在时复制，**不要覆盖自己的配置**。填写所有 `REPLACE_...`
+占位符；它只能含模板里的普通参数，不要放数据库 URL、OAuth secret 或本机
+`.env` 内容。该文件已加入 Git 忽略。`adminGithubLogins` 填管理员的 GitHub
+登录名（不是显示名），多个登录名用逗号分隔；不要修改示例模板来保存个人配置。
+`githubClientId` 在下一小节取得后填回副本。参数用途见 [配置存放位置](#aca-configuration)。
+
+#### ACA-3.2：创建独立云端 OAuth App
+
+在 GitHub 创建**独立云端 OAuth App**，不修改本机 OAuth App：
+
+- 创建入口：[GitHub OAuth Apps](https://github.com/settings/developers) → **New OAuth App**。
+- Homepage：`https://ca-sandbox-web.ambitiousglacier-78f02840.southeastasia.azurecontainerapps.io`
+- Callback：`https://ca-sandbox-web.ambitiousglacier-78f02840.southeastasia.azurecontainerapps.io/api/auth/callback`
+- Client ID 填 JSON；Client Secret 私存，部署时安全输入，不写 JSON。
+
+以上域名必须与本次脚本默认预检输出一致；环境重建后不能沿用旧回调。
+
+**完成标志：** 配置副本没有 `REPLACE_...` 占位符，Client ID 来自该云端 OAuth App，
+Client Secret 已私存且未写入 JSON。然后进入 [ACA-4](#aca-step-4)，此时还不执行 Deploy。
+
+<a id="aca-step-4"></a>
+
+### ACA-4：为 API/worker 授予测试 Sandbox Group 权限
+
+前置：完成 [ACA-3](#aca-step-3)，配置中的测试 Group 和区域已核对。
+
+Prepare 只授予镜像拉取权限，**不会给网站自动授予 Sandbox 权限**。指定的 Group
+必须是已批准的独立测试 Group，且与应用身份属于同一租户；不要填写本机正在使用的
+共享 Group。由该测试 Group 的授权管理员核对后执行：
+
+```powershell
+$s = Get-Content .\.azure\first-deployment.settings.json -Raw | ConvertFrom-Json
+$sandboxScope = "/subscriptions/$($s.sandboxSubscriptionId)/resourceGroups/$($s.sandboxResourceGroup)/providers/Microsoft.App/sandboxGroups/$($s.sandboxGroup)"
+foreach ($role in @('api', 'worker')) {
+    $principal = az identity show --name "id-sandbox-$role" --resource-group rg-sandbox-sea --subscription 66891254-8e6d-4508-8f5d-ff450c6f7194 --query principalId --output tsv
+    if ($LASTEXITCODE -ne 0) { throw 'Identity lookup failed.' }
+    az role assignment create --assignee-object-id $principal --assignee-principal-type ServicePrincipal --role c24cf47c-5077-412d-a19c-45202126392c --scope $sandboxScope --subscription $s.sandboxSubscriptionId --only-show-errors --output none
+    if ($LASTEXITCODE -ne 0) { throw 'Group role assignment failed; stop and inspect.' }
+}
+```
+
+这是已实读验证的 `Container Apps SandboxGroup Data Owner`，覆盖该 Group 的
+读写/删除/执行，包含凭据等能力，**不是细粒度最小定制角色**。只用于明确批准的
+隔离 PoC Group，不扩大到资源组/订阅，不向不可信用户开放管理权。当前脚本要求
+精确 Group 范围的该角色；需要自定义角色时先评审调整，不能授更大范围来绕过。
+角色存在也不证明所有数据面操作或身份隔离均已实测。
+
+**完成标志：** `id-sandbox-api`、`id-sandbox-worker` 均在配置中的精确测试 Group
+范围具有上述角色；只有 ACR 的 AcrPull 不算完成。随后进入 [ACA-5](#aca-step-5)。
+
+<a id="aca-step-5"></a>
+
+### ACA-5：首次部署三应用并验证
+
+**执行前确认：** ACA-2 已建表成功、[ACA-3](#aca-step-3) 的 JSON/OAuth
+配置完成、[ACA-4](#aca-step-4) 的两身份 Group 授权完成。前置项未完成时不要执行。
+
+本次保留两次已核验的连接前失败，Deploy 也须携带同一组执行编号：
+
+```powershell
+.\scripts\azure\Deploy-AcaFirst.ps1 -Deploy -SettingsFile .\.azure\first-deployment.settings.json -InvalidUrlFailureExecution job-sandbox-first-migration-p9o93ya,job-sandbox-first-migration-fmf3i6e
+```
+
+没有任何失败历史的全新首发才省略 `-InvalidUrlFailureExecution`。
+
+脚本核验唯一成功迁移、相同工作树源码哈希和镜像 digest、四个 ACR 拉取身份及
+两身份的精确测试 Group 权限。安全提示中依次按实际参数名填写：
+`appDatabaseUrl`（长期 app 连接串）、`appSecret`、`jwtSecret`、
+`githubClientSecret`；提示顺序以 CLI 为准，what-if 确认后可能重复。
+两个签名秘密必须彼此独立且各至少 32 字符。
+请用密码管理器分别生成并私存，不要贴到聊天或 Issue 中。
+
+what-if 只能新增 `ca-sandbox-api`、`ca-sandbox-worker`、`ca-sandbox-web`；
+确认后创建。web 外部 HTTPS、API 内部 HTTPS、worker 无入口且常驻单副本。
+最后验证应用 revision 就绪、真实公网 HTTPS 首页与 `/api/health` 的数据库状态。
+任何失败保留现场，不自动回退、覆盖或重跑；源码变化也必须重新核对候选。
+若三应用已创建但只有 API 健康请求失败，先按
+[web 到内部 API 的故障排查](#aca-web-tls-repair) 定位；不要重跑首次部署或重新输入秘密。
+
+网站可访问不代表业务验收：还需人类验证云端 GitHub 登录、管理员/普通用户权限、
+申请审批及获准单个 PAT/Sandbox/客户端会话。初版 worker 不使用旧 30 秒 heartbeat
+作为 ACA liveness，避免长阶段误杀；真正 HTTP 健康及安全升级协议尚未交付。
+代理不信任浏览器自带的转发链，限流按 Nginx 观察到的对端地址执行；ACA 代理
+地址可能由多个用户共享，需要真实云端验收，不能宣称已经实现逐用户独立限流。
+本脚本没有 Git 推送、PR、Actions 或后续版本升级入口，不修改现有本机服务。
+
+<a id="aca-web-tls-repair"></a>
+
+### 故障排查：三应用已创建，但 web 到 API 返回 502、426 或 ACA 404
+
+**若公网首页和 `/api/health` 均已通过，且健康 JSON 中 API/数据库均为 `ok`，跳过本节。**
+该脚本仅用于首发故障，不是例行更新入口。
+
+先区分 ARM 创建成功与网站链路可用；API revision 健康不代表 web 的 HTTPS
+上游校验通过。本次已确认静态首页/`healthz` 返回 200，`/api/health` 返回 502，
+web 日志为 `upstream SSL certificate verify error`、错误码 20、
+`unable to get local issuer certificate`。不是数据库迁移失败，不重新建表或填写密码。
+
+ACA 当前平台证书链经过两个中间证书到可信根；Nginx
+[`proxy_ssl_verify_depth`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_ssl_verify_depth)
+默认为 1。模板已补充深度 3，仍保持系统 CA、主机名/SNI 校验和 HTTPS，
+不以 `proxy_ssl_verify off`、忽略证书或改明文 HTTP 绕过。
+
+若首次修复显示 `Updated web revision is not ready`，不代表更新被回退：
+先只读核对实际 revision，不能盲目重复 Apply。本次新 revision 后来已 Healthy/
+100% 流量，原 502 消失，但 API 返回 426 `Upgrade Required`。
+真实 ACA 入口对 HTTP/1.0 返回 426、HTTP/1.1 返回 200；Nginx 1.27 的
+上游默认协议仍为 HTTP/1.0。模板现已显式设置 `proxy_http_version 1.1;`，
+无需 WebSocket Upgrade 请求头。此协议修复需要一个新的 web 镜像，不能仅等待。
+
+若首页和 `/healthz` 为 200，仅 `/api/health` 返回 ACA 的
+`This Container App is stopped or does not exist`，先确认 API 的 revision 是否 Healthy。
+本次 web/API 均 Healthy：web 原配置绕过容器 DNS，直接查询 `168.63.129.16`，
+将内部 FQDN 解析到环境公网入口，得到同样的 404；从同一 web 容器使用容器 DNS
+访问同一内部 FQDN，HTTPS 与证书校验均正常，返回 200 且 API/数据库均 `ok`。
+镜像现通过 Nginx 官方入口从 `/etc/resolv.conf` 读取 DNS，不写死 resolver 地址；
+内部 API 的 Host、SNI、HTTPS、证书验证和仅内部入口均保持不变。
+
+**仅针对本次已核验的三个旧 web 镜像（首发、TLS 修复、HTTP/1.1 修复）**，
+在原 Windows PowerShell 终端运行
+[web TLS 修复脚本](scripts/azure/Repair-AcaWebTls.ps1)：
+
+```powershell
+.\scripts\azure\Repair-AcaWebTls.ps1
+.\scripts\azure\Repair-AcaWebTls.ps1 -Apply
+```
+
+第一条只读核对；第二条才执行有费用可能的 ACR 构建和 web 更新。
+脚本核验已知旧 web digest、revision 就绪状态、唯一容器、无 Secrets 和
+指向本环境内部 API 的配置；仅从前端允许列表暂存并核验源码，不读取/上传
+`.env`。构建新的 Linux/amd64 web 镜像并固定 digest，更新前再次核对目标未变，
+只更新 `ca-sandbox-web` 的镜像/revision 及源码跟踪 tags，保留其余设置和原 tags。
+不更新 API/worker、不运行迁移、不修改数据库、身份、角色或任何 Secret。
+它不是通用升级入口，不解除首次部署脚本的拒绝更新保护。
+
+更新仅提交一次，随后最多 60 轮只读核对，每轮间隔 5 秒（另加 Azure 读取耗时），
+等待准确的新 digest/revision Healthy、latest=ready 且承接 100% 流量，再核验真实
+公网 HTTPS 首页和 API/数据库健康 JSON；失败 revision、并发版本变化立即停止。
+超时只表示尚未核验成功，更新可能仍在完成，不再构建/提交更新或自动回退；
+保留实际 revision 和错误先诊断。API 健康返回 HTTP 错误时，脚本报告 revision 和状态码，
+不打印 HTML 错误页。完整修复成功后，已知旧镜像的前置条件便不再成立，
+不要重复执行。GitHub 登录和业务流程仍须另行验收。
+
+本机可用 Nginx 镜像时，可显式运行真实 TLS 回归（无公开监听端口、无云端调用）：
+
+```powershell
+$env:ACA_NGINX_TEST_IMAGE = 'nginx:1.27-alpine'
+python -m pytest -q -p no:cacheprovider tests\test_aca_first_deployment.py -k nginx_validates
+```
+
+测试使用合成多级证书和要求 HTTP/1.1 的上游，验证可信链成功、
+缺少深度/错误主机名/不可信 CA 均失败，缺少 HTTP/1.1 时返回 426，
+并核验官方 Nginx 入口按容器的 `/etc/resolv.conf` 渲染配置。
+测试结束后清理具名容器和合成证书。不设置该变量时只跳过这些 Docker 集成用例，
+不以静态 `nginx -t` 代替 TLS 握手验证。
+
+<a id="aca-invalid-url-recovery"></a>
+
+### 故障排查：迁移连接串解析失败（非必做步骤）
+
+**仅在 ACA-2 失败且已确认以下精确错误时使用；已建表成功则跳过本节，
+从 [ACA-3](#aca-step-3) 继续，不要再启动迁移。**
+
+若日志明确为 `First deployment configuration rejected: DATABASE_URL is not a valid MySQL URL.`，
+程序在任何数据库连接/SQL 前退出。先在建表 Job 的 Secrets 中修正
+`migration-database-url`：必须是完整的
+`mysql+pymysql://sandbox_migrator:<真实密码>@mysql-sandbox-286c0155.mysql.database.azure.com:3306/sandbox`，
+不带 `DATABASE_URL=`、外层引号、反引号或换行；密码中的 URL 保留字符需编码。
+不要修改 MySQL 账户密码，不要将秘密发到聊天或 Issue。
+
+**先确认资源，旧初始化 Job 的秘密不会自动更新建表 Job：**
+
+| Job | Secret | 内容 |
+| --- | --- | --- |
+| `job-mysql-bootstrap` | `mysql-bootstrap-admin` | 管理员纯密码，只用于创建账号，不用于建表 |
+| `job-mysql-bootstrap` | `mysql-migration-database-url` | 已初始化迁移账号的完整连接串 |
+| `job-sandbox-first-migration` | `migration-database-url` | 本次建表实际读取的完整迁移连接串，值应与上一行相同 |
+
+将自己私存的迁移连接串保存到 `job-sandbox-first-migration` 的
+`migration-database-url`，等待 Azure 提示成功。脚本要求正确 Job 的更新时间
+晚于各次失败，避免修改了旧 Job 却重跑新 Job；此检查不读取秘密，也不代表密码
+已通过 SQL 验证。
+
+保存后，以实际失败执行名显式申请恢复。以下是本任务已核验的两次连接前失败，
+不是任意失败都能套用的编号：
+
+```powershell
+.\scripts\azure\Deploy-AcaFirst.ps1 -Migrate -ConfirmSecretsReady -InvalidUrlFailureExecution job-sandbox-first-migration-p9o93ya,job-sandbox-first-migration-fmf3i6e
+```
+
+此选项不是通用重跑开关：脚本逐条验证显式列出的 Failed 执行，
+均须早于未排除执行、容器镜像/命令与当前候选相同，并从本任务 Log Analytics
+核验各自唯一一条上述精确错误且镜像 digest 一致。证据只在内存验证，
+不输出原始日志/秘密；缺日志、权限不足、证据超过七天、其他错误或未列出失败均停止。
+失败历史不删除，已有成功/未知执行仍禁止再次启动；迁移仍自行拒绝非空库，
+平台自动重试仍为 0。不会重新构建镜像、创建账号或修改本机数据库。
+
+恢复迁移成功后进入 [ACA-3](#aca-step-3)，完成配置和 [ACA-4](#aca-step-4)
+授权后，按 [ACA-5](#aca-step-5) 部署；Deploy 也须携带同一组失败编号，
+重新核验证据，并要求除这些连接前失败之外恰好一个成功执行。
+
+<a id="azure-readonly-check"></a>
+
 ## Azure 只读权限检查
+
+本章仅提供数据面读取检查，与上面的云端部署步骤相互独立。
+
+### Sandbox Group 数据面读取
 
 配置 Azure 参数后，可在项目目录运行以下检查；不需要 Azure CLI。它使用短期容器获取数据平面令牌，只读取目标 Sandbox Group 的一页 Sandbox 列表，**不调用创建、启动、停止或删除接口**，也不启动持续运行的 worker。读取是否影响自动挂起仍需实测：
 

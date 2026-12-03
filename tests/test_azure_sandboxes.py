@@ -73,7 +73,17 @@ def test_rest_get_uses_data_plane_and_encodes_group(make_client):
     assert kwargs["allow_redirects"] is False
 
 
-def test_pat_credential_and_sandbox_reference_are_sent_separately(make_client):
+@pytest.fixture
+def correspondence_labels():
+    return {
+        "platform-resource": "resource-one",
+        "platform-operation": "operation-one",
+        "environment-name": "Example_SandBox_Env-2",
+        "type": "copilot cli",
+    }
+
+
+def test_pat_credential_and_sandbox_reference_are_sent_separately(make_client, correspondence_labels):
     http = FakeHttp(FakeResponse(200, {"state": "Ready"}))
     client = make_client(http)
     client.create_pat_credential("pat-one", "github_pat_test_value")
@@ -86,12 +96,15 @@ def test_pat_credential_and_sandbox_reference_are_sent_separately(make_client):
     http.response = FakeResponse(201, {"id": "sandbox-one"})
     client.create(
         disk_name="custom-image", disk_image_is_public=False,
-        labels={"test": "yes"}, credential_name="pat-one",
+        labels=correspondence_labels.copy(), credential_name="pat-one",
         cpu="2", memory="4Gi", auto_suspend_seconds=900,
     )
-    payload = http.calls[-1][2]["json"]
+    method, url, kwargs = http.calls[1]
+    assert len(http.calls) == 2
+    assert method == "POST" and url.endswith("/sandboxes")
+    payload = kwargs["json"]
     assert payload == {
-        "labels": {"test": "yes"},
+        "labels": correspondence_labels,
         "presetSandboxType": "GitHubCopilot",
         "credentialRefs": ["pat-one"],
     }
@@ -140,17 +153,17 @@ def test_create_diagnostic_only_classifies_opted_in_error_without_exposing_body(
     assert "PRIVATE-VALUE" not in str(error.value)
 
 
-def test_create_uses_post_and_does_not_retry_timeout(make_client):
+def test_create_uses_post_and_does_not_retry_timeout(make_client, correspondence_labels):
     http = FakeHttp(error=requests.Timeout())
     with pytest.raises(AmbiguousCreateError):
-        make_client(http).create(disk_name="copilot", labels={"request": "42"})
+        make_client(http).create(disk_name="copilot", labels=correspondence_labels.copy())
     assert len(http.calls) == 1
     method, _, kwargs = http.calls[0]
     assert method == "POST"
     assert kwargs["params"] == {"api-version": "2026-09-01-preview"}
     assert kwargs["json"] == {
         "sourcesRef": {"diskImage": {"name": "copilot", "isPublic": True}},
-        "labels": {"request": "42"},
+        "labels": correspondence_labels,
         "resources": {"cpu": "1000m", "memory": "2048Mi"},
         "lifecycle": {
             "autoSuspendPolicy": {"enabled": True, "interval": 1800, "mode": "Memory"},
