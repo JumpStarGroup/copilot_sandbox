@@ -239,7 +239,8 @@ def test_simulated_device_activation_displays_only_trusted_one_time_code(page, p
         operation_type=None, operation_stage=None, can_activate=False, can_cancel=False,
     )
     portal["activation"].pop("user_code", None)
-    expect(page.get_by_text("host 已初始化", exact=False)).to_be_visible(timeout=5000)
+    completion = page.locator(".activation-panel > .ant-alert")
+    expect(completion.get_by_text("host 已初始化", exact=False)).to_be_visible(timeout=5000)
     expect(page.get_by_text("已授权；身份未验证")).to_be_visible()
     expect(page.get_by_text("TEST-1234", exact=True)).to_have_count(0)
 

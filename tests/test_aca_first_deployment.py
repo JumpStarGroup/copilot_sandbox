@@ -74,7 +74,7 @@ def nginx_tls_chain_proxy(tmp_path_factory):
         server.replace("listen 8080;", "listen 8081;").replace("proxy_ssl_verify_depth 3;", ""),
         server.replace("listen 8080;", "listen 8082;").replace("proxy_ssl_name api.test;", "proxy_ssl_name wrong.test;"),
         server.replace("listen 8080;", "listen 8083;").replace("/test/trusted.pem", "/etc/ssl/certs/ca-certificates.crt"),
-        server.replace("listen 8080;", "listen 8084;").replace("proxy_http_version 1.1;", ""),
+        server.replace("listen 8080;", "listen 8084;").replace("proxy_http_version 1.1;", "proxy_http_version 1.0;"),
     ]
     config = "events {}\nhttp {\n" + prefix + "\n".join(variants) + """
 server {

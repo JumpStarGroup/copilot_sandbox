@@ -610,12 +610,13 @@ ACA 当前平台证书链经过两个中间证书到可信根；Nginx
 本机可用 Nginx 镜像时，可显式运行真实 TLS 回归（无公开监听端口、无云端调用）：
 
 ```powershell
-$env:ACA_NGINX_TEST_IMAGE = 'nginx:1.27-alpine'
+$env:ACA_NGINX_TEST_IMAGE = ((Get-Content .\frontend\Dockerfile.aca | Select-String '^FROM nginx:').Line -split ' ')[1]
+docker pull $env:ACA_NGINX_TEST_IMAGE
 python -m pytest -q -p no:cacheprovider tests\test_aca_first_deployment.py -k nginx_validates
 ```
 
 测试使用合成多级证书和要求 HTTP/1.1 的上游，验证可信链成功、
-缺少深度/错误主机名/不可信 CA 均失败，缺少 HTTP/1.1 时返回 426，
+缺少深度/错误主机名/不可信 CA 均失败，显式使用 HTTP/1.0 时返回 426，
 并核验官方 Nginx 入口按容器的 `/etc/resolv.conf` 渲染配置。
 测试结束后清理具名容器和合成证书。不设置该变量时只跳过这些 Docker 集成用例，
 不以静态 `nginx -t` 代替 TLS 握手验证。

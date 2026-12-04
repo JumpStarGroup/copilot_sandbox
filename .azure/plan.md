@@ -54,6 +54,12 @@
 
 ## 4. Recipe
 
+### LeafySeaDragon 本地候选（2026-12-04）
+
+- 仅替换 ACA web 的官方 NGINX 基础镜像为稳定版 1.30.8 并固定 OCI digest；保留现有入口、HTTP/1.1、容器 DNS 和上游 TLS 验证。不改变本机 Compose、API、worker、数据库或基础设施。
+- 本地执行 Linux/amd64 镜像构建、NGINX 包版本及配置核验和现有 TLS/DNS 回归。用户要求继续实施本地候选，不等于为真实环境批准发布。
+- 发布需采用获准的仅 web 更新流程（ACR 不可变候选及现有 ACA 的 revision 更新，不重跑首发）。独立验证、内部指引、API 504 基线、业务接受与环境批准仍待确认。本地结果不改变此计划的全局状态，也不证明告警闭环。
+
 r3 的 Bicep + Azure CLI 方向保留；按本轮用户要求，第一批提供直接 Azure CLI 的 PowerShell 脚本，不依赖尚未生成的应用模板。基础设施首次创建与日常镜像发布分离，不引入 azd/Terraform；本机 Compose 保留。
 
 ### r5 第一批基础资源
@@ -323,6 +329,7 @@ MySQL、ACA 原生 Secrets、独立 OAuth/测试 Sandbox Group 及固定 digest�
 
 | 检查 | 实际命令 | 结果 | 时间 |
 | --- | --- | --- | --- |
+| LeafySeaDragon 本地候选独立验证 | 后端 `tests/test_*.py`、实际 Linux/amd64 候选镜像运行检查、`python -m pytest ... tests/e2e`；完整命令见[独立测试报告](../docs/testing/test-leafyseadragon-aca-web.md) | 后端 434 通过、9 跳过；应用就绪与 Web 专项通过；必跑 Web 回归最终 63 通过、2 失败。技术不放行，计划保持 Approved，未部署 | 2026-12-04 |
 | r23 Bicep 和本地首发回归 | `az bicep build --file <template> --stdout`；`python -m pytest -q --tb=short tests\test_aca_first_deployment.py tests\test_aca_mysql_init_script.py tests\test_aca_mysql_bootstrap.py tests\test_azure_mysql_script.py` | Bicep 编译通过；主回归 153 passed、6 skipped（未启用真实 Nginx 测试）；新增 Deploy/Bootstrap 覆盖由后续筛选回归确认：18 passed、126 deselected。双 shell 模拟，不是新环境 ARM/数据面证据 | r23 |
 | r23 新目标实际验证 | 未运行 `Infra` 或其他云端写入阶段 | 等待指定获准的新订阅/区域，核验 ARM what-if、策略/配额、运行时、OAuth 和业务接受；原 PoC 未变 | 待执行 |
 | r22 cm6 实际部署版本与健康 | ACR `task show-run`、ACA `list`/`revision list`、正常证书校验的公网 HTTPS GET | cm6 Succeeded，digest 与 web revision 一致，Healthy/100%；首页/healthz/API 均 200，API 与数据库 `ok`，API/worker revision 未变；仅只读 | 2026-12-02 |
