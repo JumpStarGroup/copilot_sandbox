@@ -17,6 +17,8 @@ from backend.service import (
     has_resource_authorization,
     resource_authorization_is_valid,
     sandbox_creation_status,
+    reserve_pat_update,
+    finish_pat_update_submission,
 )
 
 
@@ -51,6 +53,34 @@ def test_unverified_authorization_does_not_block_request(db, users):
     db.commit()
     request = submit_request(db, owner, "development")
     assert request.status == "pending"
+
+
+def test_pat_update_cas_excludes_stale_completions_and_preserves_history(db, users):
+    owner, admin = users
+    application = submit_request(db, owner, "renewal")
+    decide_request(db, admin, application.id, "approve")
+    resource = application.resource
+    resource.azure_sandbox_id = "original"
+    resource.pat_credential_name = "original-credential"
+    resource.pat_activated_at = datetime.now(timezone.utc)
+    resource.provisioning_status = "completed"
+    resource.device_auth_status = "expired"
+    resource.lifecycle_status = "stopped"
+    db.commit()
+    first = reserve_pat_update(db, owner, resource.id).operation_id
+    with pytest.raises(ConflictError):
+        reserve_pat_update(db, owner, resource.id)
+    with pytest.raises(ForbiddenError):
+        reserve_pat_update(db, admin, resource.id)
+    finish_pat_update_submission(db, resource.id, first, outcome="failed")
+    db.expire_all()
+    second = reserve_pat_update(db, owner, resource.id).operation_id
+    with pytest.raises(ConflictError):
+        finish_pat_update_submission(db, resource.id, first, outcome="accepted")
+    db.refresh(resource)
+    assert resource.operation_id == second and resource.pat_update_status == "submitting"
+    assert resource.pat_activated_at is not None and resource.azure_sandbox_id == "original"
+    assert resource.pat_credential_name == "original-credential" and resource.lifecycle_status == "stopped"
 
 
 @pytest.mark.parametrize("authorized", [True, False])

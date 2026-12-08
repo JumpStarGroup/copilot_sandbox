@@ -83,7 +83,8 @@ def correspondence_labels():
     }
 
 
-def test_pat_credential_and_sandbox_reference_are_sent_separately(make_client, correspondence_labels):
+@pytest.mark.parametrize("idle_seconds", [None, 900])
+def test_pat_credential_and_sandbox_reference_are_sent_separately(make_client, correspondence_labels, idle_seconds):
     http = FakeHttp(FakeResponse(200, {"state": "Ready"}))
     client = make_client(http)
     client.create_pat_credential("pat-one", "github_pat_test_value")
@@ -97,7 +98,8 @@ def test_pat_credential_and_sandbox_reference_are_sent_separately(make_client, c
     client.create(
         disk_name="custom-image", disk_image_is_public=False,
         labels=correspondence_labels.copy(), credential_name="pat-one",
-        cpu="2", memory="4Gi", auto_suspend_seconds=900,
+        cpu="2", memory="4Gi",
+        **({"auto_suspend_seconds": idle_seconds} if idle_seconds is not None else {}),
     )
     method, url, kwargs = http.calls[1]
     assert len(http.calls) == 2
@@ -107,6 +109,12 @@ def test_pat_credential_and_sandbox_reference_are_sent_separately(make_client, c
         "labels": correspondence_labels,
         "presetSandboxType": "GitHubCopilot",
         "credentialRefs": ["pat-one"],
+        "lifecycle": {
+            "autoSuspendPolicy": {
+                "enabled": True, "interval": 1800 if idle_seconds is None else idle_seconds, "mode": "Memory",
+            },
+            "autoDeletePolicy": {"enabled": False},
+        },
     }
     assert "github_pat_test_value" not in str(payload)
 

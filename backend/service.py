@@ -1,5 +1,5 @@
 import re
-from datetime import timezone
+from datetime import timedelta, timezone
 
 from sqlalchemy import LargeBinary, and_, case, cast, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -310,6 +310,87 @@ def reserve_pat_activation(session: Session, actor: User, resource_id: str) -> S
     session.commit()
     session.refresh(resource)
     return resource
+
+
+def has_pat_update_history(resource: SandboxResource) -> bool:
+    return bool(
+        resource.pat_activated_at and resource.azure_sandbox_id and resource.azure_sandbox_id.strip()
+        and resource.pat_credential_name and resource.device_auth_status != "legacy"
+        and resource.lifecycle_status != "deleted"
+    )
+
+
+def reserve_pat_update(session: Session, actor: User, resource_id: str) -> SandboxResource:
+    resource = _resource(session, resource_id)
+    if resource.owner_user_id != actor.id:
+        raise ForbiddenError("Only the resource owner can update its PAT.")
+    if (
+        not has_pat_update_history(resource) or resource.operation_type is not None
+        or resource.provisioning_status == "needs_reconciliation" or resource.pat_update_status == "unknown"
+    ):
+        raise ConflictError("The resource is not available for a PAT update.")
+    if session.scalar(select(SandboxResource.id).where(
+        SandboxResource.id != resource.id, SandboxResource.pat_credential_name == resource.pat_credential_name,
+    ).limit(1)) is not None:
+        raise ConflictError("The credential reference is shared; an administrator must review it.")
+    now = utcnow()
+    result = session.execute(update(SandboxResource).where(
+        SandboxResource.id == resource.id, SandboxResource.owner_user_id == actor.id,
+        SandboxResource.operation_type.is_(None), SandboxResource.pat_activated_at.is_not(None),
+        SandboxResource.azure_sandbox_id == resource.azure_sandbox_id,
+        SandboxResource.pat_credential_name == resource.pat_credential_name,
+        SandboxResource.provisioning_status == resource.provisioning_status,
+        SandboxResource.lifecycle_status == resource.lifecycle_status,
+        SandboxResource.pat_update_status != "unknown",
+    ).values(
+        operation_type="update_pat", operation_stage="pat_update_credential_in_flight", operation_id=new_uuid(),
+        next_attempt_at=now + timedelta(minutes=10), attempt_count=0, lease_owner=None, lease_expires_at=None,
+        pat_update_status="submitting", pat_verification_status="not_run", pat_verified_at=None, pat_updated_at=None,
+        readiness_status="not_ready", manual_readiness_at=None, manual_readiness_by=None,
+        failed_operation_type=None, last_error_code=None, user_error_message=None, diagnostic_details=None,
+        updated_at=now,
+    ).execution_options(synchronize_session=False))
+    if result.rowcount != 1:
+        session.rollback()
+        raise ConflictError("The resource operation has changed.")
+    audit(session, actor.id, "resource", resource_id, "pat_update_requested", request_id=resource.request_id)
+    session.commit()
+    session.refresh(resource)
+    return resource
+
+
+def finish_pat_update_submission(session: Session, resource_id: str, operation_id: str, *, outcome: str) -> None:
+    if outcome not in ("accepted", "failed", "unknown"):
+        raise ValueError("Invalid PAT update outcome.")
+    accepted = outcome == "accepted"
+    resource = _resource(session, resource_id)
+    result = session.execute(update(SandboxResource).where(
+        SandboxResource.id == resource_id, SandboxResource.operation_id == operation_id,
+        SandboxResource.operation_type == "update_pat",
+        SandboxResource.operation_stage == "pat_update_credential_in_flight",
+    ).values(
+        operation_type="update_pat" if accepted else None,
+        operation_stage="pat_update_credential_check" if accepted else (
+            "reconciliation_required" if outcome == "unknown" else "failed"
+        ),
+        pat_update_status="submitting" if accepted else outcome,
+        provisioning_status="needs_reconciliation" if outcome == "unknown" else resource.provisioning_status,
+        failed_operation_type=None if accepted else "update_pat",
+        next_attempt_at=utcnow() if accepted else None,
+        last_error_code=None if accepted else (
+            "credential_outcome_unknown" if outcome == "unknown" else "pat_update_failed"
+        ),
+        user_error_message=None if accepted else (
+            "Credential update outcome is unknown; administrator review is required."
+            if outcome == "unknown" else "The credential could not be updated or its binding could not be verified."
+        ),
+        updated_at=utcnow(),
+    ).execution_options(synchronize_session=False))
+    if result.rowcount != 1:
+        session.rollback()
+        raise ConflictError("The PAT update operation has changed; reconcile its outcome.")
+    audit(session, None, "resource", resource_id, f"pat_update_{outcome}", request_id=resource.request_id)
+    session.commit()
 
 
 def finish_pat_submission(session: Session, resource_id: str, operation_id: str, *, outcome: str) -> None:

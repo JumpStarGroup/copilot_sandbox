@@ -9,12 +9,13 @@ from alembic.script import ScriptDirectory
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
 
+from .configuration import normalize_settings
+
 
 def database_connect_args(database_url: str) -> dict[str, object]:
-    required = os.environ.get("DATABASE_TLS_REQUIRED", "false").lower()
-    if required not in ("true", "false"):
-        raise RuntimeError("DATABASE_TLS_REQUIRED must be true or false.")
-    ca_file = os.environ.get("DATABASE_TLS_CA_FILE") or None
+    settings = normalize_settings(os.environ)
+    required = settings["DATABASE_TLS_REQUIRED"]
+    ca_file = settings.get("DATABASE_TLS_CA_FILE") or None
     if required == "false":
         if ca_file:
             raise RuntimeError("DATABASE_TLS_CA_FILE requires DATABASE_TLS_REQUIRED=true.")

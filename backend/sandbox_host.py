@@ -3,6 +3,7 @@
 import logging
 import re
 import shlex
+from pathlib import Path
 from uuid import UUID
 
 from .azure_sandboxes import AzureSandboxClient
@@ -13,6 +14,13 @@ _CLI_VERSION_EVIDENCE = re.compile(
     r"copilot-cli before=([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}) "
     r"update=(yes|no) after=([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4})"
 )
+
+
+def check_copilot_model_list(client: AzureSandboxClient, sandbox_id: str) -> None:
+    script = Path(__file__).with_name("copilot_model_probe.py").read_text(encoding="utf-8")
+    result = client.execute_command(sandbox_id, command="python3", args=["-c", script], working_directory="/tmp")
+    if result.get("stdout", "").strip() != "copilot-model-list=passed" or result.get("stderr", "").strip():
+        raise ValueError("The Copilot model-list result could not be verified.")
 
 
 def start_pat_host(client: AzureSandboxClient, sandbox_id: str, resource_id: str, environment_name: str) -> None:

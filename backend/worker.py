@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable, Protocol
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, case, create_engine, or_, select, update
+from sqlalchemy import and_, case, create_engine, func, or_, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -28,10 +28,11 @@ from .azure_sandboxes import (
     create_client_from_env,
 )
 from .database import database_connect_args, require_current_schema
+from .configuration import ConfigurationError, normalize_settings, validate_azure
 from .device_codes import DeviceCodeCipher, DeviceCodeError
 from .device_flow import DeviceFlowDriver, DeviceFlowError, DeviceFlowStatus, MAX_DEVICE_FLOW_SECONDS
 from .models import SandboxResource, User, utcnow
-from .sandbox_host import start_pat_host
+from .sandbox_host import check_copilot_model_list, start_pat_host
 from .service import audit, has_valid_authorization, is_valid_environment_name, resource_authorization_is_valid
 
 
@@ -197,6 +198,25 @@ class SandboxWorker:
         )
 
     def _needs_reconciliation(self, claim: Claim, operation: str) -> None:
+        if operation == "update_pat":
+            with Session(self.engine) as session:
+                resource = session.get(SandboxResource, claim.resource_id)
+                applied = resource is not None and resource.pat_update_status == "applied"
+                stage = resource.operation_stage if resource else None
+            values = {
+                "operation_type": None, "operation_stage": "reconciliation_required",
+                "failed_operation_type": "update_pat", "next_attempt_at": None,
+                "pat_update_status": "applied" if applied else "unknown",
+                "pat_verification_status": "unknown", "readiness_status": "not_ready",
+                "last_error_code": "operation_outcome_unknown",
+                "user_error_message": "The PAT update or verification outcome is unknown; review it before retrying.",
+            }
+            if not applied or stage == "pat_update_resume_in_flight":
+                values["provisioning_status"] = "needs_reconciliation"
+            if stage == "pat_update_resume_in_flight":
+                values["lifecycle_status"] = "unknown"
+            self._release(claim, values, action="pat_update_needs_reconciliation")
+            return
         self._release(
             claim,
             {
@@ -235,8 +255,10 @@ class SandboxWorker:
         }
         if operation in ("create", "initialize", "activate"):
             values["provisioning_status"] = "failed"
-        else:
+        elif operation != "update_pat":
             values["lifecycle_status"] = "unknown"
+        if operation == "update_pat":
+            values.update(pat_verification_status="failed")
         if operation == "activate":
             values.update(
                 device_auth_status=case(
@@ -295,6 +317,9 @@ class SandboxWorker:
             self._needs_reconciliation(
                 claim, "create" if operation == "activate" and stage == "create_in_flight" else operation
             )
+            return
+        if operation == "update_pat":
+            self._update_pat(claim, resource)
             return
         if operation == "activate":
             if resource.device_auth_status in ("pat_pending", "pat_ready"):
@@ -530,10 +555,92 @@ class SandboxWorker:
                 "device_auth_status": "pat_ready", "operation_stage": "queued",
                 "next_attempt_at": utcnow(), "attempt_count": 0,
             })
-        elif state in ("Pending", "Provisioning") and resource.attempt_count < MAX_STATE_POLLS:
+        elif state in ("Creating", "Pending", "Provisioning") and resource.attempt_count < MAX_STATE_POLLS:
             self._release(claim, {"next_attempt_at": utcnow() + timedelta(seconds=STATE_POLL_INTERVAL_SECONDS)})
         else:
             self._failed(claim, "activate", "pat_credential_not_ready", "The PAT credential is not ready.")
+
+    def _update_pat(self, claim: Claim, resource: SandboxResource) -> None:
+        stage = resource.operation_stage
+        if not resource.azure_sandbox_id or not resource.pat_credential_name or not resource.pat_activated_at:
+            self._needs_reconciliation(claim, "update_pat")
+            return
+        if stage == "pat_update_credential_check":
+            try:
+                state = self.client.get_credential_state(resource.pat_credential_name)
+            except AzureSandboxError:
+                state = None
+            if state == "Ready":
+                self._release(claim, {
+                    "pat_update_status": "applied", "pat_updated_at": utcnow(),
+                    "pat_verification_status": "pending", "operation_stage": "pat_update_prepare",
+                    "next_attempt_at": utcnow(), "attempt_count": 0,
+                }, action="pat_update_applied")
+            elif (state is None or state in ("Creating", "Pending", "Provisioning")) and resource.attempt_count < MAX_STATE_POLLS:
+                self._release(claim, {"next_attempt_at": utcnow() + timedelta(seconds=STATE_POLL_INTERVAL_SECONDS)})
+            else:
+                self._needs_reconciliation(claim, "update_pat")
+            return
+        if stage in ("pat_update_prepare", "pat_update_awaiting_running"):
+            try:
+                remote = self.client.get(resource.azure_sandbox_id)
+                if remote.get("id") != resource.azure_sandbox_id:
+                    self._needs_reconciliation(claim, "update_pat")
+                    return
+                state = remote.get("state")
+                if state == "Running":
+                    self._release(claim, {
+                        "operation_stage": "pat_update_verify", "lifecycle_status": "running",
+                        "next_attempt_at": utcnow(), "attempt_count": 0,
+                    })
+                elif state == "Stopped" and stage == "pat_update_prepare":
+                    if not self._write(claim, {"operation_stage": "pat_update_resume_in_flight"}):
+                        return
+                    self.client.resume(resource.azure_sandbox_id)
+                    self._release(claim, {
+                        "operation_stage": "pat_update_awaiting_running", "lifecycle_status": "resuming",
+                        "next_attempt_at": utcnow() + timedelta(seconds=STATE_POLL_INTERVAL_SECONDS), "attempt_count": 0,
+                    })
+                elif state in ("Starting", "Resuming", "Stopping", "Stopped") and resource.attempt_count < MAX_STATE_POLLS:
+                    self._release(claim, {
+                        "next_attempt_at": utcnow() + timedelta(seconds=STATE_POLL_INTERVAL_SECONDS),
+                    })
+                else:
+                    self._failed(claim, "update_pat", "pat_model_check_not_running", "The credential was updated, but the Sandbox is not running.")
+            except AmbiguousOperationError:
+                self._needs_reconciliation(claim, "update_pat")
+            except AzureSandboxError:
+                self._failed(claim, "update_pat", "pat_model_check_unavailable", "The credential was updated, but the Sandbox could not be prepared for checking.")
+            return
+        if stage == "pat_update_verify":
+            if not self._write(claim, {"operation_stage": "pat_update_verify_in_flight"}):
+                return
+            try:
+                check_copilot_model_list(self.client, resource.azure_sandbox_id)
+            except AmbiguousOperationError:
+                self._needs_reconciliation(claim, "update_pat")
+                return
+            except AzureSandboxCommandError as error:
+                code = {
+                    30: "pat_model_check_unsupported", 31: "pat_model_check_auth_failed",
+                    32: "pat_model_check_request_failed", 33: "pat_model_check_empty",
+                    34: "pat_model_check_timeout", 35: "pat_model_check_unsupported",
+                }.get(error.exit_code, "pat_model_check_failed")
+                self._failed(claim, "update_pat", code, "The credential was updated, but the Copilot model-list check did not pass.")
+                return
+            except (AzureSandboxError, ValueError, OSError):
+                self._failed(claim, "update_pat", "pat_model_check_failed", "The credential was updated, but the Copilot model-list check did not pass.")
+                return
+            self._release(claim, {
+                "operation_type": None, "operation_stage": None, "next_attempt_at": None,
+                "pat_verification_status": "passed", "pat_verified_at": utcnow(),
+                "device_auth_status": "pat_ready", "failed_operation_type": None,
+                "provisioning_status": "completed",
+                "readiness_status": "manual_verification_required",
+                "last_error_code": None, "user_error_message": None,
+            }, action="pat_model_list_checked")
+            return
+        self._needs_reconciliation(claim, "update_pat")
 
     def _create(
         self, claim: Claim, resource: SandboxResource, sandbox_type: str | None, *, activation: bool = False,
@@ -928,6 +1035,11 @@ class SandboxWorker:
                 "user_error_message": case(
                     (authorization_valid, None), else_="Copilot reauthorization is required."
                 ),
+                "pat_activated_at": case(
+                    (SandboxResource.device_auth_status == "pat_ready",
+                     func.coalesce(SandboxResource.pat_activated_at, utcnow())),
+                    else_=SandboxResource.pat_activated_at,
+                ),
             },
             action="host_initialization_finished",
         )
@@ -1098,17 +1210,17 @@ def main() -> None:
         return
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    database_url = os.environ.get("DATABASE_URL")
-    disk_name = os.environ.get("AZURE_SANDBOX_DISK_IMAGE")
+    try:
+        settings = normalize_settings(os.environ)
+        validate_azure(settings)
+    except ConfigurationError as error:
+        raise SystemExit(str(error)) from None
+    database_url = settings.get("DATABASE_URL")
+    disk_name = settings.get("AZURE_SANDBOX_DISK_IMAGE")
     if not database_url or not disk_name:
         raise SystemExit("DATABASE_URL and AZURE_SANDBOX_DISK_IMAGE are required.")
-    image_public = os.environ.get("AZURE_SANDBOX_DISK_IMAGE_PUBLIC", "true").lower()
-    if image_public not in ("true", "false"):
-        raise SystemExit("AZURE_SANDBOX_DISK_IMAGE_PUBLIC must be true or false.")
-    try:
-        idle_seconds = int(os.environ.get("AZURE_SANDBOX_IDLE_SECONDS", "1800"))
-    except ValueError:
-        raise SystemExit("AZURE_SANDBOX_IDLE_SECONDS must be an integer.") from None
+    image_public = settings["AZURE_SANDBOX_DISK_IMAGE_PUBLIC"]
+    idle_seconds = int(settings["AZURE_SANDBOX_IDLE_SECONDS"])
     engine = create_engine(
         database_url, pool_pre_ping=True, hide_parameters=True,
         connect_args=database_connect_args(database_url),
@@ -1124,8 +1236,8 @@ def main() -> None:
         pat_initializer=initialize_pat_host,
         device_code_cipher=code_cipher,
         disk_image_is_public=image_public == "true",
-        cpu=os.environ.get("AZURE_SANDBOX_CPU"),
-        memory=os.environ.get("AZURE_SANDBOX_MEMORY"),
+        cpu=settings.get("AZURE_SANDBOX_CPU"),
+        memory=settings.get("AZURE_SANDBOX_MEMORY"),
         auto_suspend_seconds=idle_seconds,
         diagnostic_resource_id=os.environ.get("AZURE_CREATE_DIAGNOSTIC_RESOURCE_ID") or None,
     )

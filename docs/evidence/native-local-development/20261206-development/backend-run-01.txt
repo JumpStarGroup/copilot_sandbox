@@ -1,0 +1,118 @@
+.............F.......................................................... [ 24%]
+........................................................................ [ 49%]
+........................................................................ [ 73%]
+..........sssssss................s.............................s........ [ 98%]
+....                                                                     [100%]
+================================== FAILURES ===================================
+____________ test_owned_api_and_real_vite_proxy_start_and_clean_up ____________
+
+native_file = <function native_file.<locals>.write at 0x0000020ABD243240>
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000020ABD2CEEA0>
+capfd = <_pytest.capture.CaptureFixture object at 0x0000020ABD2CE7B0>
+
+    @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is required for native Vite checks")
+    def test_owned_api_and_real_vite_proxy_start_and_clean_up(native_file, monkeypatch, capfd):
+        from backend import app as app_module
+    
+        application = Flask("synthetic-native-lifecycle")
+        disposed = []
+        application.extensions["db_engine"] = SimpleNamespace(dispose=lambda: disposed.append(True))
+        application.add_url_rule("/api/health", view_func=lambda: jsonify(status="ok"))
+>       application.add_url_rule("/api/auth/callback", view_func=lambda: ("callback", 200))
+
+tests\test_native_start.py:182: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+.venv\Lib\site-packages\flask\sansio\scaffold.py:47: in wrapper_func
+    return f(self, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <Flask 'synthetic-native-lifecycle'>, rule = '/api/auth/callback'
+endpoint = '<lambda>'
+view_func = <function test_owned_api_and_real_vite_proxy_start_and_clean_up.<locals>.<lambda> at 0x0000020ABDDD0400>
+provide_automatic_options = True, options = {'endpoint': '<lambda>'}
+methods = {'GET', 'OPTIONS'}, required_methods = {'OPTIONS'}
+rule_obj = <Rule '/api/auth/callback' (GET, HEAD, OPTIONS) -> <lambda>>
+old_func = <function test_owned_api_and_real_vite_proxy_start_and_clean_up.<locals>.<lambda> at 0x0000020ABDDD0E00>
+
+    @setupmethod
+    def add_url_rule(
+        self,
+        rule: str,
+        endpoint: str | None = None,
+        view_func: ft.RouteCallable | None = None,
+        provide_automatic_options: bool | None = None,
+        **options: t.Any,
+    ) -> None:
+        if endpoint is None:
+            endpoint = _endpoint_from_view_func(view_func)  # type: ignore
+        options["endpoint"] = endpoint
+        methods = options.pop("methods", None)
+    
+        # if the methods are not given and the view_func object knows its
+        # methods we can use that instead.  If neither exists, we go with
+        # a tuple of only ``GET`` as default.
+        if methods is None:
+            methods = getattr(view_func, "methods", None) or ("GET",)
+        if isinstance(methods, str):
+            raise TypeError(
+                "Allowed methods must be a list of strings, for"
+                ' example: @app.route(..., methods=["POST"])'
+            )
+        methods = {item.upper() for item in methods}
+    
+        # Methods that should always be added
+        required_methods = set(getattr(view_func, "required_methods", ()))
+    
+        # starting with Flask 0.8 the view_func object can disable and
+        # force-enable the automatic options handling.
+        if provide_automatic_options is None:
+            provide_automatic_options = getattr(
+                view_func, "provide_automatic_options", None
+            )
+    
+        if provide_automatic_options is None:
+            if "OPTIONS" not in methods:
+                provide_automatic_options = True
+                required_methods.add("OPTIONS")
+            else:
+                provide_automatic_options = False
+    
+        # Add the required methods now.
+        methods |= required_methods
+    
+        rule_obj = self.url_rule_class(rule, methods=methods, **options)
+        rule_obj.provide_automatic_options = provide_automatic_options  # type: ignore[attr-defined]
+    
+        self.url_map.add(rule_obj)
+        if view_func is not None:
+            old_func = self.view_functions.get(endpoint)
+            if old_func is not None and old_func != view_func:
+>               raise AssertionError(
+                    "View function mapping is overwriting an existing"
+                    f" endpoint function: {endpoint}"
+                )
+E               AssertionError: View function mapping is overwriting an existing endpoint function: <lambda>
+
+.venv\Lib\site-packages\flask\sansio\app.py:657: AssertionError
+============================== warnings summary ===============================
+tests/test_migrations.py::test_initial_migration_matches_models_and_accepts_records
+tests/test_migrations.py::test_initial_migration_matches_models_and_accepts_records
+tests/test_migrations.py::test_initial_migration_matches_models_and_accepts_records
+tests/test_migrations.py::test_initial_migration_matches_models_and_accepts_records
+tests/test_migrations.py::test_unmigrated_database_is_not_accepted
+tests/test_migrations.py::test_pat_renewal_migration_backfills_only_successful_pat_hosts
+tests/test_migrations.py::test_pat_renewal_migration_backfills_only_successful_pat_hosts
+tests/test_migrations.py::test_existing_awaiting_delivery_migrates_without_changing_inflight_or_deleted_records[sqlite]
+tests/test_migrations.py::test_existing_awaiting_delivery_migrates_without_changing_inflight_or_deleted_records[sqlite]
+  C:\source\copilot_sandbox-native-local-development\.venv\Lib\site-packages\alembic\config.py:604: DeprecationWarning: No path_separator found in configuration; falling back to legacy splitting on spaces, commas, and colons for prepend_sys_path.  Consider adding path_separator=os to Alembic config.
+    util.warn_deprecated(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+SKIPPED [2] tests\test_host_process.py:150: Requires a POSIX shell.
+SKIPPED [5] tests\test_host_process.py:191: Requires a POSIX shell.
+SKIPPED [1] tests\test_migrations.py:156: Set MYSQL_MIGRATION_TEST_DATABASE_URL to an empty, dedicated MySQL test database.
+SKIPPED [1] tests\test_azure_sandboxes.py:299: The remote Sandbox uses a POSIX shell.
+FAILED tests/test_native_start.py::test_owned_api_and_real_vite_proxy_start_and_clean_up
+1 failed, 282 passed, 9 skipped, 9 warnings in 44.53s

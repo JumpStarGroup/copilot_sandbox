@@ -8,3 +8,4 @@ azure-identity>=1.19,<2
 cryptography>=42,<51
 gunicorn>=22,<24; platform_system != "Windows"
 pytest>=8,<9
+python-dotenv>=1,<2

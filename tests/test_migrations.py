@@ -88,6 +88,7 @@ def test_initial_migration_matches_models_and_accepts_records(tmp_path, monkeypa
         "GITHUB_CLIENT_SECRET": "secret",
         "PUBLIC_BASE_URL": "http://localhost:8080",
         "COOKIE_SECURE": False,
+        "ADMIN_GITHUB_LOGINS": "migration-test-reviewer",
     })
     assert app.test_client().get("/api/health").status_code == 200
     app.extensions["db_engine"].dispose()
@@ -101,21 +102,77 @@ def test_unmigrated_database_is_not_accepted(tmp_path):
     engine.dispose()
 
 
+def mysql_migration_url(variable):
+    url = os.environ.get(variable)
+    if not url:
+        pytest.skip(f"Set {variable} to an empty, dedicated MySQL test database.")
+    parsed = make_url(url)
+    if parsed.get_backend_name() != "mysql" or not parsed.database or not parsed.database.startswith("sandbox_test_"):
+        pytest.fail("Migration tests require a dedicated sandbox_test_ MySQL database.")
+    engine = create_engine(parsed, hide_parameters=True)
+    try:
+        if inspect(engine).get_table_names():
+            pytest.fail("Migration tests require an empty MySQL database.")
+    finally:
+        engine.dispose()
+    return url
+
+
+@pytest.mark.parametrize("database", ("sqlite", "mysql"))
+def test_pat_renewal_migration_backfills_only_successful_pat_hosts(tmp_path, monkeypatch, database):
+    url = (
+        mysql_migration_url("MYSQL_PAT_RENEWAL_TEST_DATABASE_URL")
+        if database == "mysql" else f"sqlite:///{tmp_path / 'renewal-migration.db'}"
+    )
+    monkeypatch.setenv("DATABASE_URL", url)
+    config = Config(str(ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / "migrations"))
+    command.upgrade(config, "0004_pat_credential")
+    engine = create_engine(url)
+    metadata = MetaData()
+    users = Table("users", metadata, autoload_with=engine)
+    requests = Table("sandbox_requests", metadata, autoload_with=engine)
+    resources = Table("sandbox_resources", metadata, autoload_with=engine)
+    events = Table("audit_events", metadata, autoload_with=engine)
+    now = datetime.now(timezone.utc)
+    with engine.begin() as connection:
+        connection.execute(users.insert().values(
+            id=1, github_id=987, login="owner", session_version=0, copilot_auth_status="not_verified",
+            created_at=now, updated_at=now,
+        ))
+        for index in range(1, 5):
+            connection.execute(requests.insert().values(
+                id=index, user_id=1, sandbox_type="copilot", purpose="build", status="approved",
+                environment_name=f"renewal-{index}", created_at=now, updated_at=now,
+            ))
+            connection.execute(resources.insert().values(
+                id=f"renewal-{index}", request_id=index, owner_user_id=1, environment_name=f"renewal-{index}",
+                provisioning_status="completed" if index != 2 else "initializing",
+                lifecycle_status="stopped", readiness_status="not_checked", attempt_count=0,
+                device_auth_status="pat_ready" if index != 3 else "legacy",
+                pat_credential_name=None if index == 3 else f"credential-{index}",
+                azure_sandbox_id=f"azure-{index}" if index != 4 else None,
+                created_at=now, updated_at=now,
+            ))
+            if index != 2:
+                connection.execute(events.insert().values(
+                    target_type="resource", target_id=f"renewal-{index}",
+                    action="host_initialization_finished", reason="", created_at=now,
+                ))
+    command.upgrade(config, "head")
+    with Session(engine) as db:
+        for index in range(1, 5):
+            resource = db.get(SandboxResource, f"renewal-{index}")
+            assert (resource.pat_activated_at is not None) is (index == 1)
+            assert resource.pat_update_status == "not_started" and resource.pat_verification_status == "not_run"
+            assert resource.lifecycle_status == "stopped"
+    engine.dispose()
+
+
 @pytest.mark.parametrize("database", ("sqlite", "mysql"))
 def test_existing_awaiting_delivery_migrates_without_changing_inflight_or_deleted_records(tmp_path, monkeypatch, database):
     if database == "mysql":
-        url = os.environ.get("MYSQL_MIGRATION_TEST_DATABASE_URL")
-        if not url:
-            pytest.skip("Set MYSQL_MIGRATION_TEST_DATABASE_URL to an empty, dedicated MySQL test database.")
-        parsed = make_url(url)
-        if parsed.get_backend_name() != "mysql" or not parsed.database or not parsed.database.startswith("sandbox_test_"):
-            pytest.fail("Migration tests require a dedicated sandbox_test_ MySQL database.")
-        engine = create_engine(url)
-        try:
-            if inspect(engine).get_table_names():
-                pytest.fail("Migration tests require an empty MySQL database.")
-        finally:
-            engine.dispose()
+        url = mysql_migration_url("MYSQL_MIGRATION_TEST_DATABASE_URL")
     else:
         url = f"sqlite:///{tmp_path / 'old.db'}"
     monkeypatch.setenv("DATABASE_URL", url)

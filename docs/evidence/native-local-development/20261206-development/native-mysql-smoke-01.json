@@ -1,0 +1,14 @@
+{
+  "mysql_version": "8.4.13",
+  "checks": [
+    "owned MySQL 8.4.13 ready; credentials set before accepting client connections",
+    "native-migrate and real MySQL schema gate",
+    "real MySQL integration, old-state migration and PAT eligibility backfill",
+    "real Vite page, proxied MySQL health and OAuth initiation without external login",
+    "real API/MySQL persistence, request/approval, CSRF/owner/admin, disabled PAT and logout"
+  ],
+  "status": "behavior_passed_cleanup_verification_failed",
+  "cleanup_failure": "Owned MySQL exited, but SO_EXCLUSIVEADDRUSE could not bind its TCP TIME_WAIT port. Get-NetTCPConnection showed only TimeWait with OwningProcess=0, not a listener. The validation helper must check live listeners rather than immediate exclusive rebind.",
+  "identity": "synthetic JWT only; not real GitHub login",
+  "azure": "no Azure operations; PAT gate rejection only"
+}

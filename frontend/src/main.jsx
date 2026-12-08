@@ -72,7 +72,7 @@ function apiWithTimeout(path, options = {}, timeoutMs = 30000) {
 }
 
 function isResourceOperationActive(item) {
-  return ["refresh", "activate"].includes(item?.operation_type)
+  return ["refresh", "activate", "update_pat"].includes(item?.operation_type)
     || item?.operation_stage === "pat_credential_in_flight";
 }
 
@@ -81,6 +81,10 @@ function operationStageKey(item) {
   if (operation === "refresh" && stage === "queued") return "refreshQueued";
   if (stage === "pat_credential_in_flight") return "patCredentialSubmitting";
   if (stage === "pat_credential_check") return "patCredentialChecking";
+  if (stage === "pat_update_credential_in_flight") return "patCredentialSubmitting";
+  if (stage === "pat_update_credential_check") return "patCredentialChecking";
+  if (["pat_update_prepare", "pat_update_resume_in_flight", "pat_update_awaiting_running"].includes(stage)) return "patUpdatePreparing";
+  if (["pat_update_verify", "pat_update_verify_in_flight"].includes(stage)) return "patUpdateChecking";
   if (operation === "activate" && stage === "queued") return "activationQueued";
   if (stage === "create_in_flight") return "sandboxCreating";
   if (operation === "activate" && stage === "awaiting_running") return "sandboxStarting";
@@ -155,6 +159,11 @@ function App() {
   const [activationReadUnavailable, setActivationReadUnavailable] = useState(false);
   const [activationConfirmed, setActivationConfirmed] = useState(false);
   const [pat, setPat] = useState("");
+  const [patRenewal, setPatRenewal] = useState(null);
+  const [patRenewalStatus, setPatRenewalStatus] = useState(null);
+  const [patRenewalReadError, setPatRenewalReadError] = useState(null);
+  const [patRenewalInput, setPatRenewalInput] = useState("");
+  const [patRenewalConfirmed, setPatRenewalConfirmed] = useState(false);
   const [activationVersion, setActivationVersion] = useState(0);
   const [decision, setDecision] = useState("approve");
   const [busy, setBusy] = useState(false);
@@ -201,6 +210,7 @@ function App() {
     if (error?.status === 401) {
       setUser(null);
       closeActivation();
+      closePatRenewal();
     } else if (error?.status === 403) {
       setUser((current) => current && { ...current, is_admin: false });
       setPage("requests");
@@ -513,6 +523,64 @@ function App() {
     setPat("");
   }
 
+  function closePatRenewal() {
+    setPatRenewal(null);
+    setPatRenewalStatus(null);
+    setPatRenewalInput("");
+    setPatRenewalConfirmed(false);
+    setPatRenewalReadError(null);
+  }
+
+  function openPatRenewal(item) {
+    setPatRenewalInput("");
+    setPatRenewalConfirmed(false);
+    setPatRenewalStatus(null);
+    setPatRenewalReadError(null);
+    setPatRenewal(item);
+  }
+
+  useEffect(() => {
+    if (!patRenewal || !user) return undefined;
+    let active = true;
+    let timer;
+    const controller = new AbortController();
+    async function read() {
+      try {
+        const status = await apiWithTimeout(`/api/v1/resources/${patRenewal.id}/pat`,
+          { cache: "no-store", signal: controller.signal });
+        if (!active) return;
+        if (typeof status.can_update_pat !== "boolean" || typeof status.pat_update_status !== "string") {
+          throw new Error(t("patUpdateVersionUnavailable"));
+        }
+        setPatRenewalStatus(status);
+        setPatRenewalReadError(null);
+        applyResourceSnapshot(status);
+      } catch (error) {
+        if (active) {
+          setPatRenewalReadError(error);
+          setPatRenewalInput("");
+        }
+      } finally {
+        if (active) timer = setTimeout(read, 3000);
+      }
+    }
+    read();
+    return () => { active = false; clearTimeout(timer); controller.abort(); };
+  }, [patRenewal?.id, user, refreshKey]);
+
+  async function submitPatRenewal() {
+    if (!patRenewalStatus?.can_update_pat || !patRenewalConfirmed || patRenewalReadError) return;
+    const operation = submitResourceOperation({
+      resourceId: patRenewal.id, action: "update_pat",
+      path: `/api/v1/resources/${patRenewal.id}/pat`,
+      body: { confirmed: true, pat: patRenewalInput },
+      beforeOperationId: patRenewalStatus.operation_id,
+    });
+    setPatRenewalInput("");
+    setPatRenewalConfirmed(false);
+    await operation;
+  }
+
   function openActivation(item) {
     setActivationStatus(null);
     setActivationError(null);
@@ -566,7 +634,9 @@ function App() {
       if (resourceFeedbackRef.current[resourceId]?.requestId !== requestId) return false;
       const definitelyRejected = [400, 401, 403, 404].includes(error.status)
         || ["activation_unavailable", "invalid_pat", "confirmation_required", "pat_credential_failed",
-          "device_authorization_required"].includes(error.code);
+          "device_authorization_required", "pat_update_unavailable", "pat_update_failed",
+          "pat_update_preflight_failed", "pat_update_binding_invalid", "azure_configuration_invalid"].includes(error.code)
+        || (action === "update_pat" && error.status === 409);
       if (definitelyRejected) {
         resourceSubmitLocks.current.delete(resourceId);
         updateResourceFeedback(resourceId, null);
@@ -642,6 +712,7 @@ function App() {
     setAdminDetail(null);
     setSelected(null);
     setReconciliation(null);
+    closePatRenewal();
     if (adminPages.includes(nextPage)) {
       setAdminQueries((current) => ({ ...current, [nextPage]: { ...current[nextPage], offset: 0 } }));
     }
@@ -671,6 +742,7 @@ function App() {
   }
 
   async function signOut() {
+    closePatRenewal();
     setBusy(true);
     try {
       await api("/api/auth/logout", {
@@ -785,7 +857,8 @@ function App() {
     const feedback = resourceFeedback[item.id];
     if (feedback?.phase === "submitting") {
       return <Space size="small" role="status" aria-live="polite">
-        <Spin size="small" />{t(feedback.action === "refresh" ? "submittingRefresh" : "submittingActivation")}
+        <Spin size="small" />{t(feedback.action === "refresh" ? "submittingRefresh"
+          : feedback.action === "update_pat" ? "submittingPatUpdate" : "submittingActivation")}
       </Space>;
     }
     if (feedback?.phase === "outcome_unknown") {
@@ -804,6 +877,12 @@ function App() {
     if (isResourceOperationActive(item)) {
       return <Space size="small" role="status" aria-live="polite">
         <Spin size="small" />{t(operationStageKey(item) || "operationStageUnknown")}
+      </Space>;
+    }
+    if (item.pat_update_status && item.pat_update_status !== "not_started") {
+      return <Space direction="vertical" size={0}>
+        <span>{t("patUpdateCredentialLabel")}: {t(`patUpdateStates.${item.pat_update_status}`)}</span>
+        <span>{t("patUpdateVerificationLabel")}: {t(`patVerificationStates.${item.pat_verification_status}`)}</span>
       </Space>;
     }
     return "—";
@@ -930,6 +1009,10 @@ function App() {
         const readyForConfirmation = idle && item.provisioning_status === "completed" &&
           item.lifecycle_status === "running" && item.readiness_status === "manual_verification_required";
         return <Space wrap>
+          {page === "resources" && item.pat_update_eligible &&
+            <Button disabled={busy} onClick={() => openPatRenewal(item)}>{t("updatePat")}</Button>}
+          {page === "resources" && typeof item.can_update_pat !== "boolean" &&
+            <span>{t("patUpdateVersionUnavailable")}</span>}
           {page === "resources" && item.can_activate &&
             <Button type={item.operation_type ? "default" : "primary"} disabled={busy || resourceOperationBlocked(item)}
               onClick={() => openActivation(item)}>
@@ -951,7 +1034,7 @@ function App() {
             <Button disabled={busy || resourceOperationBlocked(item)} onClick={() => mutate(`/api/v1/resources/${item.id}/resume`)}>{t("resume")}</Button>}
           {readyForConfirmation && <Button disabled={busy || resourceOperationBlocked(item)} onClick={() => confirmReady(item)}>{t("confirmReady")}</Button>}
           {isAdminPage && idle && item.failed_operation_type &&
-            item.failed_operation_type !== "activate" &&
+            !["activate", "update_pat"].includes(item.failed_operation_type) &&
             item.provisioning_status !== "needs_reconciliation" &&
             (item.failed_operation_type !== "initialize" || item.lifecycle_status === "running") &&
             <Button disabled={busy} onClick={() => mutate(`/api/v1/admin/resources/${item.id}/retry`)}>{t("retry")}</Button>}
@@ -1187,6 +1270,48 @@ function App() {
           </Form.Item>
           <Button type="primary" htmlType="submit" loading={busy}>{t("reconcileVerify")}</Button>
         </Form>
+      </Modal>
+      <Modal title={t("patUpdateTitle")} open={!!patRenewal} onCancel={closePatRenewal} footer={null} destroyOnClose>
+        {patRenewal && <Space direction="vertical" style={{ width: "100%" }}>
+          <strong>{patRenewal.environment_name}</strong>
+          <AzureSandboxIdentity sandboxId={patRenewal.azure_sandbox_id} creationStatus={patRenewal.sandbox_creation_status} />
+          <Alert type="warning" showIcon message={t("patUpdateNotice")} />
+          <p>{t("patSameAccountDescription", { login: user?.login })} {t("patIdentityNotVerified")}</p>
+          {patRenewalReadError && <Alert type="error" showIcon message={t("resourceLatestUnavailable")}
+            description={t(`errors.${patRenewalReadError.code}`, { defaultValue: patRenewalReadError.message })} />}
+          {!patRenewalStatus && !patRenewalReadError && <Spin />}
+          {patRenewalStatus && <>
+            {!patRenewalStatus.pat_update_available &&
+              <Alert type="info" showIcon message={t("patUpdateUnavailable")} />}
+            {resourceOperationFeedback(patRenewalStatus)}
+            <p>{t("patUpdateCredentialLabel")}: <strong>{t(`patUpdateStates.${patRenewalStatus.pat_update_status}`)}</strong></p>
+            <p>{t("patUpdateVerificationLabel")}: <strong>{t(`patVerificationStates.${patRenewalStatus.pat_verification_status}`)}</strong></p>
+            {patRenewalStatus.pat_updated_at && <p>{t("patUpdatedAt")}: {new Date(patRenewalStatus.pat_updated_at).toLocaleString(i18n.language)}</p>}
+            {patRenewalStatus.pat_verified_at && <p>{t("patVerifiedAt")}: {new Date(patRenewalStatus.pat_verified_at).toLocaleString(i18n.language)}</p>}
+            {patRenewalStatus.last_error_code && <Alert type="error" showIcon message={
+              resourceError(patRenewalStatus.last_error_code, t("patUpdateFailed"))
+            } />}
+            {patRenewalStatus.pat_verification_status === "passed" &&
+              <Alert type="success" showIcon message={t("patUpdatePassed")} description={t("patUpdateCheckScope")} />}
+            <Input.Password value={patRenewalInput} onChange={(event) => setPatRenewalInput(event.target.value)}
+              disabled={!patRenewalStatus.can_update_pat || !!patRenewalReadError || resourceOperationBlocked(patRenewalStatus)}
+              maxLength={4096} autoComplete="off" placeholder={t("patPlaceholder")} aria-label={t("patPlaceholder")}
+              aria-describedby="sandbox-pat-renewal-help" />
+            <p id="sandbox-pat-renewal-help">{t("patCreationHint")}{" "}
+              <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">{t("patCreateLink")}</a>{" · "}
+              <a href="https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli#authenticating-with-a-personal-access-token"
+                target="_blank" rel="noopener noreferrer">{t("patDocsLink")}</a>
+            </p>
+            <Checkbox checked={patRenewalConfirmed} onChange={(event) => setPatRenewalConfirmed(event.target.checked)}>
+              {t("sameAccountConfirm")}
+            </Checkbox>
+            <Button type="primary" loading={resourceFeedback[patRenewal.id]?.phase === "submitting"}
+              disabled={!patRenewalStatus.can_update_pat || !!patRenewalReadError || !patRenewalConfirmed
+                || !patRenewalInput.startsWith("github_pat_") || patRenewalInput.length <= "github_pat_".length
+                || /\s/.test(patRenewalInput) || resourceOperationBlocked(patRenewalStatus)}
+              onClick={submitPatRenewal}>{t("updatePat")}</Button>
+          </>}
+        </Space>}
       </Modal>
       <Modal title={t("activationTitle")} open={!!activation} onCancel={closeActivation} footer={null} destroyOnClose>
         {activation && <div className="activation-panel">

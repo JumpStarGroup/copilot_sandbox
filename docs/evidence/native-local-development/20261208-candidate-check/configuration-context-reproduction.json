@@ -1,0 +1,28 @@
+{
+  "date": "2026-12-08",
+  "branch": "feat/native-local-development",
+  "base_commit": "fcec947",
+  "uncommitted_changes": true,
+  "previous_product_manifest_files": 55,
+  "changed_since_previous_manifest": 0,
+  "method": "Synthetic .env in a temporary directory, load_local_settings, mocked scripts.start.subprocess.run",
+  "real_docker_or_network_operations": false,
+  "explicit_input_context": "explicit-authorized-context",
+  "explicit_input_host": "tcp://127.0.0.1:2375",
+  "explicit_input_project": "explicit-owned-project",
+  "compose_received_DOCKER_CONTEXT": false,
+  "compose_received_DOCKER_HOST": false,
+  "compose_received_COMPOSE_PROJECT_NAME": false,
+  "independent_single_selection_reproduction": {
+    "method": "Each selection set separately in the parent environment; synthetic config and mocked scripts.start.subprocess.run",
+    "DOCKER_CONTEXT_forwarded": false,
+    "DOCKER_HOST_forwarded": false,
+    "COMPOSE_PROJECT_NAME_forwarded": false,
+    "real_docker_or_network_calls": 0
+  },
+  "source": [
+    "backend/configuration.py:171",
+    "scripts/start.py:19"
+  ],
+  "finding": "The container launcher removes the caller's explicit Docker endpoint/context and Compose project selection, allowing a different default target/project to be used."
+}

@@ -6,6 +6,8 @@ services:
     command: ["python", "-m", "backend.worker"]
     environment:
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      DATABASE_TLS_REQUIRED: ${DATABASE_TLS_REQUIRED:-false}
+      DATABASE_TLS_CA_FILE: ${DATABASE_TLS_CA_FILE:-}
       DEVICE_CODE_KEY: ${DEVICE_CODE_KEY:-}
       AZURE_AUTH_MODE: ${AZURE_AUTH_MODE:-client_secret}
       AZURE_TENANT_ID: ${AZURE_TENANT_ID:-}
@@ -25,6 +27,8 @@ services:
       AZURE_CREATE_DIAGNOSTIC_RESOURCE_ID: ${AZURE_CREATE_DIAGNOSTIC_RESOURCE_ID:-}
     depends_on:
       mysql:
+        condition: service_healthy
+      api:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-m", "backend.worker", "--healthcheck"]

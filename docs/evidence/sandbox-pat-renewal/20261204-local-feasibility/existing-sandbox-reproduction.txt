@@ -1,0 +1,3 @@
+REPRODUCED lifecycle=running: existing activated Sandbox rejected; original identifiers unchanged
+REPRODUCED lifecycle=stopped: existing activated Sandbox rejected; original identifiers unchanged
+2 synthetic in-memory cases completed; no PAT, cloud call, model request, or external database used

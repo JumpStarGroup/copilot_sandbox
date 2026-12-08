@@ -1,0 +1,13 @@
+.......                                                                  [100%]
+============================== warnings summary ===============================
+tests/integration/test_mysql.py::test_mysql_concurrency_and_resume_authorization
+tests/integration/test_mysql.py::test_mysql_concurrent_create_reconciliation
+tests/test_migrations.py::test_pat_renewal_migration_backfills_only_successful_pat_hosts[mysql]
+tests/test_migrations.py::test_pat_renewal_migration_backfills_only_successful_pat_hosts[mysql]
+tests/test_migrations.py::test_existing_awaiting_delivery_migrates_without_changing_inflight_or_deleted_records[mysql]
+tests/test_migrations.py::test_existing_awaiting_delivery_migrates_without_changing_inflight_or_deleted_records[mysql]
+  C:\source\copilot_sandbox-native-local-development\.venv\Lib\site-packages\alembic\config.py:604: DeprecationWarning: No path_separator found in configuration; falling back to legacy splitting on spaces, commas, and colons for prepend_sys_path.  Consider adding path_separator=os to Alembic config.
+    util.warn_deprecated(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+7 passed, 7 deselected, 6 warnings in 5.42s

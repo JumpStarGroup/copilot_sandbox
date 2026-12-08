@@ -1,0 +1,10 @@
+{
+  "private_config_valid": true,
+  "source_values_preserved": true,
+  "run_mode": "native",
+  "private_backup_exists": true,
+  "docker_available": false,
+  "existing_services_restarted": false,
+  "real_database_migrated": false,
+  "azure_operations_performed": false
+}

@@ -1,0 +1,62 @@
+{
+  "checked_at": "2026-12-08T10:51:17.968731+08:00",
+  "report_saved_nonempty": true,
+  "backend_raw_summary": "3 failed, 502 passed, 16 skipped, 12 warnings in 346.04s (0:05:46)",
+  "backend_exit_code": 1,
+  "frontend_build_exit_code": 0,
+  "conclusion": "failed",
+  "github_sync": "prohibited_not_executed",
+  "web_e2e": "not_run_backend_gate_failed",
+  "files": [
+    {
+      "path": "docs/testing/test-native-local-development.md",
+      "bytes": 12216,
+      "sha256": "7a86e9445b57f2de86c2b8e1549fd658d8174b89d4692ce2a6a7092182542628"
+    },
+    {
+      "path": "docs/evidence/native-local-development/20261208-candidate-check/backend-pytest.log",
+      "bytes": 4906,
+      "sha256": "f54001977b7a22fb4f848504431447ddc936a2b9d393190af218213cc0d86342"
+    },
+    {
+      "path": "docs/evidence/native-local-development/20261208-candidate-check/backend-invocation.json",
+      "bytes": 2316,
+      "sha256": "77493e7089c22d2acea120fbba82d72b0298cfc0fbf27673de5313e99bfc8b54"
+    },
+    {
+      "path": "docs/evidence/native-local-development/20261208-candidate-check/backend-result.json",
+      "bytes": 2421,
+      "sha256": "e9f4d71ee79eedfaa5b7c53ed79412c77148e8d47fdf42bfb230589ee7f54b7f"
+    },
+    {
+      "path": "docs/evidence/native-local-development/20261208-candidate-check/frontend-build.log",
+      "bytes": 921,
+      "sha256": "81b83a0f6556422c3bec8e8e5a6d02cf9df94d632b2149a8c89573123ded4258"
+    },
+    {
+      "path": "docs/evidence/native-local-development/20261208-candidate-check/frontend-build-result.json",
+      "bytes": 444,
+      "sha256": "6f5436cefd00daf1187baadc715e1761db982a86db97a65419b7e303b8d58712"
+    },
+    {
+      "path": "docs/evidence/native-local-development/20261208-candidate-check/environment.json",
+      "bytes": 2824,
+      "sha256": "a4e2c9ca3d847b44e3152f59a72305c5e940dede43823ab4b0c935daeb3ced5e"
+    },
+    {
+      "path": "docs/evidence/native-local-development/20261208-candidate-check/input-manifest.json",
+      "bytes": 9210,
+      "sha256": "f894372a128aae92f18105c808f58e1c6b7b8e023a2bb4e39edaec3b2a9e5854"
+    },
+    {
+      "path": "docs/evidence/native-local-development/20261208-candidate-check/post-run-manifest-comparison.json",
+      "bytes": 9559,
+      "sha256": "fceb87d2a2b5e08dca8c4e6b8883c0cc026675b65dc9c0d8df5fbde226dcda16"
+    },
+    {
+      "path": "docs/evidence/native-local-development/20261208-candidate-check/configuration-context-reproduction.json",
+      "bytes": 950,
+      "sha256": "a2ad88e3f208ef54fb45d13040e9515d68df07ab64569bafff13cd0c1d5947df"
+    }
+  ]
+}

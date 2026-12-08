@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from .azure_sandboxes import AmbiguousOperationError, AzureSandboxError, create_client_from_env
 from .database import database_connect_args, require_current_schema
+from .configuration import normalize_settings
 from .device_codes import DeviceCodeCipher, DeviceCodeError
 from .models import AuditEntry, SandboxRequest, SandboxResource, User
 from .service import (
@@ -33,8 +34,10 @@ from .service import (
     delete_resource,
     enqueue_activation,
     finish_pat_submission,
+    finish_pat_update_submission,
     enqueue_resource_operation,
     has_resource_authorization,
+    has_pat_update_history,
     has_valid_authorization,
     nonblank_query_value,
     reconcile_created_resource,
@@ -42,6 +45,7 @@ from .service import (
     retry_resource,
     propose_environment_name,
     reserve_pat_activation,
+    reserve_pat_update,
     sandbox_creation_status,
     submit_request,
     withdraw_request,
@@ -50,6 +54,7 @@ from .service import (
 
 def create_app(config=None):
     app = Flask(__name__)
+    settings = normalize_settings(os.environ)
     app.config.from_mapping(
         SECRET_KEY=os.getenv("APP_SECRET"),
         JWT_SECRET=os.getenv("JWT_SECRET"),
@@ -57,12 +62,13 @@ def create_app(config=None):
         DATABASE_URL=os.getenv("DATABASE_URL"),
         GITHUB_CLIENT_ID=os.getenv("GITHUB_CLIENT_ID"),
         GITHUB_CLIENT_SECRET=os.getenv("GITHUB_CLIENT_SECRET"),
-        PUBLIC_BASE_URL=os.getenv("PUBLIC_BASE_URL", "http://localhost:8080"),
-        ADMIN_GITHUB_LOGINS=os.getenv("ADMIN_GITHUB_LOGINS", "JunQianz_Microsoft"),
-        COOKIE_SECURE=os.getenv("COOKIE_SECURE", "true").lower() == "true",
-        APPROVAL_ONLY=os.getenv("APPROVAL_ONLY", "false").lower() == "true",
+        PUBLIC_BASE_URL=settings["PUBLIC_BASE_URL"],
+        ADMIN_GITHUB_LOGINS=settings.get("ADMIN_GITHUB_LOGINS", ""),
+        COOKIE_SECURE=settings["COOKIE_SECURE"] == "true",
+        APPROVAL_ONLY=settings["APPROVAL_ONLY"] == "true",
         ACTIVATION_AVAILABLE=False,
-        PAT_ACTIVATION_AVAILABLE=os.getenv("PAT_ACTIVATION_AVAILABLE", "false").lower() == "true",
+        PAT_ACTIVATION_AVAILABLE=settings["PAT_ACTIVATION_AVAILABLE"] == "true",
+        PAT_RENEWAL_AVAILABLE=settings["PAT_RENEWAL_AVAILABLE"] == "true",
         REQUIRE_MIGRATED_DB=True,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
@@ -106,6 +112,12 @@ def create_app(config=None):
         raise RuntimeError("A non-localhost PUBLIC_BASE_URL must use HTTPS.")
     if base_url.scheme == "https" and not app.config["COOKIE_SECURE"]:
         raise RuntimeError("HTTPS origins require secure cookies.")
+    if not app.config["ADMIN_GITHUB_LOGINS"].strip():
+        raise RuntimeError("ADMIN_GITHUB_LOGINS is required.")
+    if app.config["PAT_RENEWAL_AVAILABLE"] and (
+        not app.config["PAT_ACTIVATION_AVAILABLE"] or app.config["APPROVAL_ONLY"]
+    ):
+        raise RuntimeError("PAT_RENEWAL_AVAILABLE requires PAT activation outside approval-only mode.")
     app.config["SESSION_COOKIE_SECURE"] = app.config["COOKIE_SECURE"]
     app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
     app.extensions["db_engine"] = create_engine(
@@ -274,6 +286,22 @@ def create_app(config=None):
             "device_auth_status": item.device_auth_status,
             "pat_existing_sandbox": item.azure_sandbox_id is not None and item.device_auth_status == "pat_ready",
             "pat_credential_reusable": item.device_auth_status == "pat_ready" and bool(item.pat_credential_name),
+            "pat_update_eligible": has_pat_update_history(item),
+            "pat_update_available": (
+                app.config["PAT_RENEWAL_AVAILABLE"] and app.config["PAT_ACTIVATION_AVAILABLE"]
+                and not app.config["APPROVAL_ONLY"]
+            ),
+            "can_update_pat": (
+                has_pat_update_history(item) and item.operation_type is None
+                and item.provisioning_status != "needs_reconciliation" and item.pat_update_status != "unknown"
+                and app.config["PAT_RENEWAL_AVAILABLE"] and app.config["PAT_ACTIVATION_AVAILABLE"]
+                and not app.config["APPROVAL_ONLY"]
+            ),
+            "pat_update_status": item.pat_update_status,
+            "pat_verification_status": item.pat_verification_status,
+            "pat_verification_method": "model_list",
+            "pat_updated_at": item.pat_updated_at.isoformat() if item.pat_updated_at else None,
+            "pat_verified_at": item.pat_verified_at.isoformat() if item.pat_verified_at else None,
             "identity_status": "not_verified" if item.device_auth_status != "legacy" else (
                 "verified" if authorization_valid else "not_verified"
             ),
@@ -308,9 +336,13 @@ def create_app(config=None):
                 and item.provisioning_status != "needs_reconciliation"
                 and item.lifecycle_status != "deleted"
             ),
-            "last_error_code": "copilot_authorization_required" if requires_reauthorization else item.last_error_code,
+            "last_error_code": (
+                "copilot_authorization_required"
+                if requires_reauthorization and item.pat_update_status == "not_started" else item.last_error_code
+            ),
             "user_error_message": (
-                "Copilot reauthorization is required." if requires_reauthorization else item.user_error_message
+                "Copilot reauthorization is required."
+                if requires_reauthorization and item.pat_update_status == "not_started" else item.user_error_message
             ),
             "manual_readiness_by": item.manual_readiness_by,
             "manual_readiness_at": item.manual_readiness_at.isoformat() if item.manual_readiness_at else None,
@@ -912,6 +944,61 @@ def create_app(config=None):
             ), 503
         item = enqueue_activation(db(), g.user, resource_id)
         return jsonify(serialize_resource(item)), 202
+
+    @app.get("/api/v1/resources/<resource_id>/pat")
+    @authenticated()
+    def pat_update_status(resource_id):
+        return jsonify(serialize_resource(owned_resource(resource_id)))
+
+    @app.post("/api/v1/resources/<resource_id>/pat")
+    @authenticated()
+    def update_resource_pat(resource_id):
+        owned_resource(resource_id)
+        if not (
+            app.config["PAT_RENEWAL_AVAILABLE"] and app.config["PAT_ACTIVATION_AVAILABLE"]
+            and not app.config["APPROVAL_ONLY"]
+        ):
+            return jsonify(error="pat_update_unavailable"), 503
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or data.get("confirmed") is not True:
+            return jsonify(error="confirmation_required"), 400
+        pat = data.get("pat")
+        if (
+            not isinstance(pat, str) or not pat.startswith("github_pat_") or len(pat) <= len("github_pat_")
+            or len(pat) > 4096 or any(c.isspace() for c in pat)
+        ):
+            return jsonify(error="invalid_pat"), 400
+        try:
+            azure = app.extensions.get("pat_azure_client") or create_client_from_env()
+        except (KeyError, ValueError):
+            return jsonify(error="azure_configuration_invalid"), 503
+        item = reserve_pat_update(db(), g.user, resource_id)
+        operation_id, credential_name = item.operation_id, item.pat_credential_name
+        try:
+            remote = azure.get(item.azure_sandbox_id)
+            if (
+                remote.get("id") != item.azure_sandbox_id
+                or remote.get("credentialRefs") != [credential_name]
+                or not isinstance(remote.get("labels"), dict)
+                or remote["labels"].get("platform-resource") != item.id
+            ):
+                finish_pat_update_submission(db(), resource_id, operation_id, outcome="failed")
+                return jsonify(error="pat_update_binding_invalid"), 409
+            azure.get_credential_state(credential_name)
+        except (AzureSandboxError, ValueError):
+            finish_pat_update_submission(db(), resource_id, operation_id, outcome="failed")
+            return jsonify(error="pat_update_preflight_failed"), 502
+        try:
+            azure.create_pat_credential(credential_name, pat)
+        except AmbiguousOperationError:
+            finish_pat_update_submission(db(), resource_id, operation_id, outcome="unknown")
+            return jsonify(error="credential_outcome_unknown"), 503
+        except AzureSandboxError:
+            finish_pat_update_submission(db(), resource_id, operation_id, outcome="failed")
+            return jsonify(error="pat_update_failed"), 502
+        finish_pat_update_submission(db(), resource_id, operation_id, outcome="accepted")
+        db().expire_all()
+        return jsonify(serialize_resource(owned_resource(resource_id))), 202
 
     @app.post("/api/v1/resources/<resource_id>/activation/cancel")
     @authenticated()
