@@ -344,3 +344,67 @@
 - 本地验证：主回归 153 passed、6 skipped（需要运行中的 Docker 和指定本地 Nginx 镜像，未启动共享 Docker）；随后补充的 Deploy 和 Bootstrap 目标传递包含在筛选回归（18 passed、126 deselected）内。使用 Azure CLI 2.94.0 / Bicep 0.39.26 编译基础设施、账号 Job、建表 Job 和应用模板；PS5.1/PS7 覆盖两个合成目标、已有组拒绝、错误主机拒绝、禁止重跑迁移、只读验证及秘密参数传输边界。非秘密本地 JSON 的 Git 忽略检查通过。
 - 未执行新环境的真实 ARM what-if、资源创建、ACR 构建、SQL、HTTPS/OAuth 或业务验收。真实地区可用性、组织策略、权限、配额和数据面行为仍需另行授权验证；失败保留现场，不自动重跑、回滚或删除。独立测试和环境发布审批仍是独立门禁。
 - 已通过 GitHub MCP 同步并读回[本阶段 Issue 评论](https://github.com/DevOps-zhuang/copilot_sandbox/issues/1#issuecomment-7349147311)，未修改 Issue 正文或状态。
+
+### LeafySeaDragon 告警：只读核查与阻塞（2026-12-04）
+
+- 任务为保留 `ca-sandbox-web` 并修复告警；关联 IcM `917228059`、`917228066`。本次未获 GitHub Issue 查重登记或阶段同步授权，尚未关联本次告警的 Issue。工作目录 `C:\source\copilot_sandbox`，分支 `feat/aca-cloud-deployment`，基线 `8319e93`；需求文档已有无关未提交改动，予以保留。
+- 2026-12-04 10:01–10:05 +08:00 显式指定订阅查询：目标位于 `rg-sandbox-sea`、`southeastasia`。web 为 Single revision 模式；唯一列出的 revision `ca-sandbox-web--tlsdepth-388ee6f14ae5-c871bcda` 处于 active、Provisioned、Healthy，承接 100% 流量，副本显示 ready、重启次数 0。应用入口和题述 revision 入口分别与 Azure 显示的 app FQDN、revision FQDN 一致。
+- web 只有 `web` 容器，无列出的 init container；镜像为 `acrsandbox286c0155.azurecr.io/sandbox-web@sha256:5a4d4dbba36a6b2df6685aedf1cddd068710ca0fd4d4ebe26c943f6128712026`，ACR 对应 tag `tlsdepth-388ee6f14ae5-c871bcda`。源文件 `frontend/Dockerfile.aca` 使用 `nginx:1.27-alpine`；历史记录曾测得 NGINX 1.27.5，但不等于已核验当前镜像的软件包完整版本。
+- 应用 ingress 为 external、HTTPS 不允许明文，target port 8080、transport Http；源码模板监听 8080 且未配置 HTTP/2，代理上游使用 HTTP/1.1。源码不能证明运行中的完整 NGINX 配置，也不能据此判定 ACA 平台托管入口是否受影响。对 web 容器尝试执行只读 `nginx -v`，服务端返回 `ClusterExecFailure`（CLI 仍退出 0）；实际版本、软件包修订号及运行时配置未获得。
+- 两个入口的 `/healthz` 返回 200；两个入口的 `/api/health` 均在约 31 秒后返回 504，应用入口再次探测仍为 504。API 应用显示 Running，但 `ca-sandbox-api--c4gth64` 副本两次显示 `ready=false`；不能将这些现象直接归因为 NGINX 漏洞或确定根因。业务功能、错误率和延迟基线未验证。Resource Health 查询返回 `UnsupportedResourceType`，不能据此推断资源健康。
+- `https://aka.ms/leafySeaDragon` 返回登录页面，尚未获取最新内部指引；题述 1.30.7 / 1.31.9 修复目标及适用条件未独立核验。协调 Bridge 返回“Join conversation”页面，本次未进入会话或发送升级消息。现有 Azure 计划为 `Approved` 而非 `Validated`，且原环境升级/发布门禁尚未完成；不能将其视为本次变更的设计批准或发布许可。
+- 未修改应用源码、镜像或 Azure 资源，未创建 revision、切换流量、停用 revision、发布或关闭告警。只读容器检查曾发起 exec 连接但失败；未运行容器内升级。没有新的构建、修复、不适用结论或 `ResourceCount = 0` 证据。
+- 下一步：立即通过 WinterChimes Bridge 升级两个 IcM 的 2026-12-11 删除期限、指引访问受限和当前 API 504；由有权人员先诊断 API 就绪故障并确认业务基线。获取并核对内部指引、当前镜像完整包版本及实际 HTTP/2 配置后，形成经批准的修复候选、验证及安全回滚方案，取得独立技术验证、人类业务接受和指定环境发布审批，再发布并停用受影响 revision。部署后按指引登记、48 小时复核并确认 `ResourceCount = 0`，不能预先声称闭环。
+
+#### 本地修复候选补充（2026-12-04）
+
+- 使用 ACR 认证只读读取已部署 digest 的 Linux/amd64 镜像，核对 manifest digest 后读取镜像内 APK 安装数据库，确认 `nginx-1.27.5-r1`。未取得实际运行中的完整 HTTP/2 配置。web 控制台日志的有限样本含 3 条 `upstream timed out`，均发生在读取上游响应头时；504 根因仍未证实。
+- [NGINX 官方公告](https://nginx.org/en/security_advisories.html)核对：相关公开 HTTP/2 公告及 resolver 公告的 stable 修复版本为 1.30.7，另有较新的 TLS 公告要求 1.30.8。将 [ACA 专用 Dockerfile](../../frontend/Dockerfile.aca) 固定在官方 `nginx:1.30.8-alpine` OCI index digest；不改代理配置、本机 Compose、API 或基础设施。公开公告不能替代 LeafySeaDragon 的内部适用/结案条件。
+- 已从当前源码真实构建 Linux/amd64 web 候选，产物确认 `nginx/1.30.8`、`nginx-1.30.8-r1`，静态首页非空，官方入口渲染后的 `nginx -t` 通过。初次包版本取证命令未通过，改用 `apk list --installed nginx` 后通过。运行 `python -m pytest -q -p no:cacheprovider tests\test_aca_first_deployment.py -k 'nginx_validates or web_tls_repair'`，以相同 NGINX digest 验证，28 passed、94 deselected。HTTP/1.0 负例改为显式配置，因为新版默认已是 HTTP/1.1。候选临时本机镜像 tag 已清理。
+- 不重跑首发、迁移或专用旧 TLS 修复命令。待内部指引及现有发布门禁满足，由有权限的执行人仅发布经验证的 web 候选，用 ACR digest 更新现有 app，记录 revision、业务健康及指标，确认旧 revision 未激活且旧专用入口不再服务；回滚仅使用已修补候选。未执行 ACR 发布、Azure 更新、告警登记或关闭；48 小时复核尚未开始。
+
+#### API 恢复与运行时 HTTP/2 分层复核（2026-12-04）
+
+- API 的 Startup 和 Readiness 探针均调用 `/api/health`；该端点执行数据库查询及 schema 检查。Azure 活动日志显示 MySQL 前一晚执行了停止操作；本轮首次读取为 `Starting`。10:12:25 +08:00 服务转为 `Ready` 后，两处公网 `/api/health` 实测均返回 200、`status=ok`、`database=ok`，同一 API 副本恢复为 `ready=true`，重启计数 0。本轮未启动、重启或修改资源。上述恢复与数据库就绪一致，不代表完整业务验收；发布与复查时应核对数据库运行窗口，避免将定时停机当成补丁回归。
+- 对确切 web 副本重试 `nginx -T` 成功，输出仅提取协议相关指令：`listen 8080;` 与 `proxy_http_version 1.1;`，未见启用 HTTP/2 或 HTTP/3 的指令。对两个公网域名独立做证书与主机名校验的 TLS 握手，均协商 `TLSv1.3` 和 ALPN `h2`。这区分了 ACA 公网 TLS 入口与容器 NGINX，不证明托管入口使用 NGINX、受影响或已修复；应由协调方确认告警匹配层及闭环标准。
+- 当前放行仍缺内部指引的适用/结案核对、独立验证与环境发布审批；未向 Bridge 发送升级消息。建议协调方确认两个 IcM 的 12 月 11 日期限、实际扫描归属和修复后复查要求。
+
+#### 发布与告警交接清单（待批准，未执行）
+
+1. **先协调**：请有权人员在 WinterChimes Bridge 引用 IcM `917228059`、`917228066`，提供已部署 digest/包修订号和入口分层证据，要求确认扫描匹配层、两项的删除期限、部署登记和复查路径。集成浏览器打开内部指引也返回组织登录页；未使用他人会话或代登录，未发送。按 12 月 11 日推进，目标 12 月 8 日前部署，不把复查等待当作延期。
+2. **再放行**：记录批准的源提交、预期的不可变基础镜像、独立验证、业务接受、指定环境与执行人。发布前重读目标的 app/revision/digest、流量和健康基线，确认没有并发更改；在数据库可用窗口操作。仅构建及发布批准的 ACA web 源码，不附带未提交改动或秘密；在 ACR 核对构建记录、Linux/amd64 镜像的包修订和最终 digest。
+3. **只更新现有 Web**：使用获准的 web-only 更新流程，以 ACR digest 创建新 revision；保留 Single 模式及既有入口、身份和代理配置。等新 digest 对应的 revision Provisioned/Healthy、ready 且承接 100% 流量，再核验公网首页、`/healthz`、`/api/health`、授权的关键业务场景及发布前后错误率/延迟。确认旧 revision 已不活跃且其专用入口不再返回旧应用，否则按批准流程处理，不删除 Container App。若新版本异常，优先使用已验证的修补镜像恢复；没有安全回滚候选时立即协调，不自动重新激活旧 digest。
+4. **留证并结案**：登记修补包版本、最终镜像 digest、变更与 revision、上线时间和入口验证证据。部署满 48 小时后检查两个 IcM 的实际 `ResourceCount`，仅在适用条件全满足、确认均为 0 并按内部流程核准后关闭。结果未知或仍非 0 时保留事件并升级，不视为闭环。
+
+#### 用户授权部署及预检（2026-12-04）
+
+- 用户要求“把本地的这个 web 容器打包后推送到云端，重新部署”，并询问手动或 GitHub Actions。该请求授权本次指定目标的云端发布；不代表独立技术验证或业务接受已经完成，也不授权 Git 提交、推送或新建 Actions。现有增量发布和 Actions 尚未实现，选择 Azure CLI 手动 web-only 路径，不运行首发或迁移。
+- 预检实际读取：目标仍为 Single revision 模式，`ca-sandbox-web--tlsdepth-388ee6f14ae5-c871bcda` Healthy、100% 流量，仍使用 `sha256:5a4d4dbba36a6b2df6685aedf1cddd068710ca0fd4d4ebe26c943f6128712026`；MySQL Ready，应用与旧 revision 入口的首页、`/healthz`、`/api/health` 均 200，API 与数据库状态均为 `ok`。
+- 使用当前 Dockerfile 中的 NGINX 1.30.8 固定 digest 作为 `ACA_NGINX_TEST_IMAGE`，执行 `python -m pytest -q -p no:cacheprovider --tb=short tests\test_aca_first_deployment.py`，**122 passed / 197.80 秒**，退出码 0。这是开发侧验证，不是独立 Test、真实 OAuth/PAT/Sandbox 业务接受或云端发布验证。
+- 阻塞：现有计划整体仍是 `Approved`、非 `Validated`；本次候选尚缺独立 Test 和人类业务接受记录。不得借本次通过的开发侧回归将整个计划标为 Validated，也不得将用户的发布指令记作业务接受。待独立测试和业务接受完成后，按 Azure 验证及部署门禁、确认的目标和执行权限继续；当前未推送镜像或更新 Azure。
+- 已请求确认部署目标及授权 `SDLCRole_Test` 独立验证，交互返回用户当前不可用，未取得新的确认或角色授权；未以默认选项伪造人类决定。
+- 已从版本库跟踪的前端构建文件及当前补丁建立隔离上下文，逐文件校验复制结果，并保留本机 `sandbox-web-leafy-candidate:local-c0d4ae5fb919`；本机镜像 ID `sha256:27c60f05fe2f2e0f29d8cecaf9a829d9fe762d8782d7ad2936346c55d1095bda`，Linux/amd64。实测 `nginx/1.30.8`、已装包 `nginx-1.30.8-r1`、静态首页非空，且官方入口渲染后的 `nginx -t` 通过。已清理临时构建目录；此 ID 不是 ACR 发布 digest，未执行云端写入。
+- [独立 Test](../testing/test-leafyseadragon-aca-web.md) 已核对同一候选镜像 ID、NGINX 包、后端门禁及 Web 专项；必跑 Web 回归复测 63 通过、2 失败，结论不放行。D-01 为已知的 PAT 激活进度无法重新打开；D-02 为模拟 Device Flow 确认取消后前端未发送请求，旧镜像未平行验证 D-02。没有证据表明二者由本次 NGINX 升级引入。两项不并入 Web 镜像补丁而不经范围决策，未修改产品以规避门禁；发布授权仍有效，不代替技术放行或业务接受。未推送 ACR、未更新 ACA。
+
+#### 镜像已推送 ACR，ACA 未切换（2026-12-04）
+
+- 用户明确接受 D-01/D-02 不纳入此次 NGINX 补丁，授权推送并更新 ACA Web、移除旧 revision。此决定不改变独立报告的 2 项失败或技术不放行结论；未关闭、跳过或弱化断言。
+- 约 14:06 +08:00 将已验证的 Linux/amd64 本地候选推送到 `acrsandbox286c0155.azurecr.io/sandbox-web:leafy-nginx1308-27c60f05fe2f-c9176cd8`；Docker push 返回的 OCI index digest，经 ACR `az acr manifest show-metadata` 独立读回，与本机镜像的 OCI descriptor 一致：`sha256:27c60f05fe2f2e0f29d8cecaf9a829d9fe762d8782d7ad2936346c55d1095bda`。初次脚本尾部清理因非空目录确认返回非零；已确认凭据文件先行移除，并定向清理余下临时目录。未重推镜像。
+- ACA 只读复核仍为 `ca-sandbox-web--tlsdepth-388ee6f14ae5-c871bcda` 及原 digest。计划未通过技术门禁，未创建新 revision、切换流量或停用旧 revision。Azure CLI 无单条 revision `delete` 命令；部署通过后按单修订模式核对旧版本自动停用与专用入口；不删除 Container App，不变更全局历史保留设置。告警复查计时尚未开始。
+- 独立 Test 使用同一前端静态产物及旧版 `nginx-1.27.5-r1` 对照运行两个原用例，两项均在与 1.30.8 相同的断言处失败，证实并非本次 NGINX 升级新增。D-02 仅涉及未开启的模拟 Device Flow；D-01 仍涉及本环境启用的 PAT，独立测试继续不放行。参见[独立报告](../testing/test-leafyseadragon-aca-web.md)及[对照结果](../evidence/leafyseadragon-aca-web/20261204-legacy-1408/relay-02/comparison.json)。用户已接受此次不修这两项并批准发布，但现有发布门禁未通过，未更新 ACA。
+- 14:16 +08:00，用户确认支持紧急发布并再次要求更新 ACA Web；不再重复申请部署授权。现有工作流未找到允许跳过独立技术放行的紧急条款；未收到可核验的紧急变更记录或更新后的独立放行结论。保持原始失败证据和计划状态，未修改 ACA。
+- 用户随后明确确认“PAT显示的问题不是问题，不需要修复，明白吗？所以其根本不是blocker!”。独立 Test 按这一业务决定重新评估：本次 NGINX-only 补丁专项技术放行；Device Flow 不在正式开放范围；旧 AC-05 的断言与模拟 Device Flow 用例仍是实际失败，完整 Web 回归仍为 63 通过、2 失败，没有将它们改为通过，也未签署 ACA 整体发布门禁。详见[独立测试报告](../testing/test-leafyseadragon-aca-web.md)。用户决定与测试断言冲突留待原需求维护，不擅自编造替代契约。
+
+#### 云端 ACA Web 补丁部署与部署后验证（2026-12-04 14:32–14:35 +08:00）
+
+- 用户确认独立测试报告并指令立即更新 `ca-sandbox-web`（订阅 `66891254-8e6d-4508-8f5d-ff450c6f7194`、资源组 `rg-sandbox-sea`）。更新前只读核对 `ca-sandbox-web` 为 `Single` revision 模式、MySQL `Ready`。
+- 仅更新 `ca-sandbox-web` 的 `web` 容器为已推送并核验的 ACR 不可变镜像 `acrsandbox286c0155.azurecr.io/sandbox-web@sha256:27c60f05fe2f2e0f29d8cecaf9a829d9fe762d8782d7ad2936346c55d1095bda`（tag `leafy-nginx1308-27c60f05fe2f-c9176cd8`），revision 后缀 `leafy-1308-c9176cd8`；未删除 Container App，未变更 API、worker、数据库、迁移、Secrets 或 ingress。
+- 部署后状态核验：
+  - 新 revision `ca-sandbox-web--leafy-1308-c9176cd8`：`active=true`、`Provisioned`、`Healthy`、`RunningAtMaxScale`、`replicas=1`、`trafficWeight=100`，`latestRevisionName == latestReadyRevisionName`。
+  - 旧 revision `ca-sandbox-web--tlsdepth-388ee6f14ae5-c871bcda`（以及更早历史 revision）：均已 `active=false`、`Stopped`、`replicas=0`、`trafficWeight=0`。当前唯一活跃 revision 为 `ca-sandbox-web--leafy-1308-c9176cd8`。
+  - 云端新副本 `ca-sandbox-web--leafy-1308-c9176cd8-84b5959f94-lb2ks` 内只读实测：`nginx version: nginx/1.30.8`、`nginx-1.30.8-r1 x86_64 {nginx} [installed]`。
+- 公网入口验证：
+  - 应用入口 `https://ca-sandbox-web.ambitiousglacier-78f02840.southeastasia.azurecontainerapps.io`：`/` 200（414 B）、`/healthz` 200（3 B）、`/api/health` 200（`status=ok`、`database=ok`）。
+  - 新 revision 入口 `https://ca-sandbox-web--leafy-1308-c9176cd8.ambitiousglacier-78f02840.southeastasia.azurecontainerapps.io`：`/` 200、`/healthz` 200、`/api/health` 200（`status=ok`、`database=ok`）。
+  - 旧 revision 入口 `https://ca-sandbox-web--tlsdepth-388ee6f14ae5-c871bcda.ambitiousglacier-78f02840.southeastasia.azurecontainerapps.io`：`/`、`/healthz`、`/api/health` 均返回 **404**，不再提供旧版本服务。
+- 后续告警闭环（待人类在内部系统操作）：请按 LeafySeaDragon 内部指引登记本次部署状态（镜像 digest、`nginx-1.30.8-r1`、revision `ca-sandbox-web--leafy-1308-c9176cd8` 及部署时间 2026-12-04 14:33 +08:00）；等待满 48 小时（2026-12-06 14:33 +08:00 后）复查确认 `ResourceCount = 0`，再按流程关闭 IcM `917228059` 和 `917228066`。注意：本地源码变更尚未提交到 Git 仓库，后续发布请确保基于包含本次 `frontend/Dockerfile.aca` 更新的代码，避免回退旧镜像。

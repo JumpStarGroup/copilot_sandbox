@@ -21,7 +21,11 @@ def pytest_runtest_makereport(item, call):
 def page(request):
     from playwright.sync_api import sync_playwright
     base = urlsplit(os.environ["PORTAL_E2E_URL"])
-    assert base.hostname == "127.0.0.1" and base.port == 5189, "Only owned isolated server authorized"
+    assert (
+        base.scheme == "http" and base.port and base.netloc == f"127.0.0.1:{base.port}"
+        and base.path in ("", "/") and not base.query and not base.fragment
+    ), "Only an explicit loopback origin of an owned isolated server is authorized"
+    origin = (base.scheme, base.netloc)
     folder = EVIDENCE / re.sub(r"[^a-zA-Z0-9_.-]+", "_", request.node.nodeid)
     folder.mkdir(parents=True, exist_ok=False)
     events = {"console": [], "page_errors": [], "blocked": [], "unmocked_api": []}
@@ -33,7 +37,7 @@ def page(request):
 
         def fence(route):
             url = urlsplit(route.request.url)
-            if (url.hostname, url.port) != ("127.0.0.1", 5189):
+            if (url.scheme, url.netloc) != origin:
                 events["blocked"].append(route.request.url)
                 route.abort("blockedbyclient")
             elif url.path.startswith("/api/"):
