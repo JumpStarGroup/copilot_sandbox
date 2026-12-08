@@ -50,6 +50,9 @@ coverage/
 backups/
 *.log
 
+# Local verification evidence.
+docs/evidence/
+
 # Personal editor and OS files.
 .vscode/
 .idea/
