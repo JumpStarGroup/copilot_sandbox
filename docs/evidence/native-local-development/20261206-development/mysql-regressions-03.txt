@@ -1,0 +1,17 @@
+........................................................................ [ 24%]
+........................................................................ [ 48%]
+........................................................................ [ 72%]
+............sssssss...............................................s..... [ 96%]
+.........                                                                [100%]
+============================== warnings summary ===============================
+tests/test_migrations.py: 13 warnings
+tests/integration/test_mysql.py: 2 warnings
+  C:\source\copilot_sandbox-native-local-development\.venv\Lib\site-packages\alembic\config.py:604: DeprecationWarning: No path_separator found in configuration; falling back to legacy splitting on spaces, commas, and colons for prepend_sys_path.  Consider adding path_separator=os to Alembic config.
+    util.warn_deprecated(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+SKIPPED [2] tests\test_host_process.py:150: Requires a POSIX shell.
+SKIPPED [5] tests\test_host_process.py:191: Requires a POSIX shell.
+SKIPPED [1] tests\test_azure_sandboxes.py:299: The remote Sandbox uses a POSIX shell.
+289 passed, 8 skipped, 15 warnings in 55.43s

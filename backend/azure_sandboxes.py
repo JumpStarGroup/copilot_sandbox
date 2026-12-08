@@ -268,7 +268,13 @@ class AzureSandboxClient:
             or auto_suspend_seconds < 1
         ):
             raise ValueError("CPU and memory must be supplied together and auto-suspend must be positive.")
-        payload = {"labels": labels}
+        payload = {
+            "labels": labels,
+            "lifecycle": {
+                "autoSuspendPolicy": {"enabled": True, "interval": auto_suspend_seconds, "mode": "Memory"},
+                "autoDeletePolicy": {"enabled": False},
+            },
+        }
         if credential_name is not None:
             self._segment(credential_name)
             payload["presetSandboxType"] = "GitHubCopilot"
@@ -282,10 +288,6 @@ class AzureSandboxClient:
             payload.update({
                 "sourcesRef": {"diskImage": disk_image},
                 "resources": {"cpu": cpu, "memory": memory},
-                "lifecycle": {
-                    "autoSuspendPolicy": {"enabled": True, "interval": auto_suspend_seconds, "mode": "Memory"},
-                    "autoDeletePolicy": {"enabled": False},
-                },
             })
         result = self._request(
             "POST", self.base_url, payload=payload, ambiguous="create", expected_status=201,
@@ -358,28 +360,34 @@ class AzureSandboxClient:
 
 def create_client_from_env() -> AzureSandboxClient:
     from azure.identity import ClientSecretCredential, ManagedIdentityCredential
+    from .configuration import ConfigurationError, normalize_settings, validate_azure
 
-    mode = os.environ.get("AZURE_AUTH_MODE")
+    try:
+        settings = normalize_settings(os.environ)
+        validate_azure(settings, worker=False)
+    except ConfigurationError as error:
+        raise ValueError(str(error)) from None
+    mode = settings["AZURE_AUTH_MODE"]
     if mode == "client_secret":
         required = ("AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET")
-        missing = [key for key in required if not os.environ.get(key)]
+        missing = [key for key in required if not settings.get(key)]
         if missing:
             raise ValueError(f"Missing Azure service identity configuration: {', '.join(missing)}.")
         credential = ClientSecretCredential(
-            tenant_id=os.environ["AZURE_TENANT_ID"],
-            client_id=os.environ["AZURE_CLIENT_ID"],
-            client_secret=os.environ["AZURE_CLIENT_SECRET"],
+            tenant_id=settings["AZURE_TENANT_ID"],
+            client_id=settings["AZURE_CLIENT_ID"],
+            client_secret=settings["AZURE_CLIENT_SECRET"],
         )
     elif mode == "managed_identity":
-        client_id = os.environ.get("AZURE_MANAGED_IDENTITY_CLIENT_ID")
+        client_id = settings.get("AZURE_MANAGED_IDENTITY_CLIENT_ID") or None
         credential = ManagedIdentityCredential(client_id=client_id)
     else:
         raise ValueError("AZURE_AUTH_MODE must be client_secret or managed_identity.")
     return AzureSandboxClient(
         credential,
-        region=os.environ["AZURE_REGION"],
-        subscription_id=os.environ["AZURE_SUBSCRIPTION_ID"],
-        resource_group=os.environ["AZURE_RESOURCE_GROUP"],
-        sandbox_group=os.environ["AZURE_SANDBOX_GROUP"],
-        api_version=os.environ.get("AZURE_SANDBOX_API_VERSION", API_VERSION),
+        region=settings["AZURE_REGION"],
+        subscription_id=settings["AZURE_SUBSCRIPTION_ID"],
+        resource_group=settings["AZURE_RESOURCE_GROUP"],
+        sandbox_group=settings["AZURE_SANDBOX_GROUP"],
+        api_version=settings["AZURE_SANDBOX_API_VERSION"],
     )

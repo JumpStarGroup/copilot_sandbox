@@ -1,5 +1,5 @@
 services:
   api:
     environment:
-      APPROVAL_ONLY: "false"
-      PAT_ACTIVATION_AVAILABLE: "true"
+      PAT_ACTIVATION_AVAILABLE: ${PAT_ACTIVATION_AVAILABLE:-false}
+      PAT_RENEWAL_AVAILABLE: ${PAT_RENEWAL_AVAILABLE:-false}

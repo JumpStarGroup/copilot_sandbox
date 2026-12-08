@@ -1,4 +1,6 @@
 import logging
+import io
+import json
 import os
 import subprocess
 import sys
@@ -8,10 +10,102 @@ import pytest
 
 from backend.device_flow import DeviceFlowError
 from backend.host_process import HostProcessError, run_host
-from backend.sandbox_host import start_pat_host
+from backend.sandbox_host import check_copilot_model_list, start_pat_host
+from backend import copilot_model_probe
 
 
 ENVIRONMENT_ID = "121c9144-9fd9-488b-b361-c13d788f319c"
+
+
+@pytest.mark.parametrize(("authenticated", "models", "error", "expected"), [
+    (True, [{"id": "test-model", "name": "Test Model"}], None, None),
+    (False, [{"id": "test-model", "name": "Test Model"}], None, 31),
+    (True, [], None, 33),
+    (True, [{"id": "auto", "name": "Auto"}], None, 33),
+    (True, [{"id": "test-model", "name": "Test Model"}], {"code": -32000, "message": "private-token"}, 32),
+])
+def test_model_list_probe_uses_fresh_cli_and_rejects_error_fallbacks(monkeypatch, authenticated, models, error, expected):
+    def frame(request_id, result=None, rpc_error=None):
+        body = json.dumps({
+            "jsonrpc": "2.0", "id": request_id,
+            **({"error": rpc_error} if rpc_error else {"result": result}),
+        }).encode()
+        return f"Content-Length: {len(body)}\r\n\r\n".encode() + body
+
+    class Process:
+        pid = 123456
+        stdin = io.BytesIO()
+        stdout = io.BytesIO(
+            frame(1, {"protocolVersion": 2})
+            + frame(2, {"isAuthenticated": authenticated})
+            + frame(3, {"models": models}, error)
+        )
+
+        def wait(self, timeout):
+            assert timeout == 5
+
+    process = Process()
+    observed = {}
+    killed = []
+
+    def popen(args, **kwargs):
+        observed.update(args=args, **kwargs)
+        return process
+
+    monkeypatch.setattr(copilot_model_probe.shutil, "which", lambda _name: "/usr/bin/copilot")
+    monkeypatch.setattr(copilot_model_probe.subprocess, "Popen", popen)
+    monkeypatch.setattr(copilot_model_probe.os, "killpg", lambda pid, _signal: killed.append(pid), raising=False)
+    monkeypatch.setattr(copilot_model_probe.signal, "SIGKILL", 9, raising=False)
+    monkeypatch.setenv("COPILOT_GITHUB_TOKEN", "synthetic-preset-token")
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-other-provider")
+    if expected is not None:
+        with pytest.raises(copilot_model_probe.ProbeError) as failure:
+            copilot_model_probe.probe()
+        assert failure.value.code == expected
+    else:
+        copilot_model_probe.probe()
+    assert killed == [process.pid]
+    assert observed["cwd"] == observed["env"]["HOME"]
+    assert not os.path.exists(observed["cwd"])
+    assert observed["env"]["COPILOT_GITHUB_TOKEN"] == "synthetic-preset-token"
+    assert "OPENAI_API_KEY" not in observed["env"]
+    requests = process.stdin.getvalue()
+    assert b"session.create" not in requests and b"session.send" not in requests
+    assert b"private-token" not in requests and b"synthetic-preset-token" not in requests
+    assert (b"models.list" in requests) is authenticated
+
+
+@pytest.mark.parametrize("stdout,stderr,accepted", [
+    ("copilot-model-list=passed\n", "", True),
+    ("Test Model", "", False),
+    ("copilot-model-list=passed", "private error", False),
+])
+def test_model_list_transport_requires_only_validated_evidence(stdout, stderr, accepted, caplog):
+    class Client:
+        def execute_command(self, sandbox_id, *, command, args, working_directory):
+            assert sandbox_id == "original" and command == "python3" and working_directory == "/tmp"
+            assert "models.list" in args[1] and "github_pat_" not in args[1]
+            return {"stdout": stdout, "stderr": stderr}
+
+    if accepted:
+        check_copilot_model_list(Client(), "original")
+    else:
+        with pytest.raises(ValueError):
+            check_copilot_model_list(Client(), "original")
+    assert "private error" not in caplog.text
+
+
+def test_model_list_rpc_error_takes_precedence_over_residual_models():
+    body = json.dumps({
+        "jsonrpc": "2.0", "id": 3,
+        "result": {"models": [{"id": "test", "name": "Test"}], "error": "authorization failed"},
+    }).encode()
+    class Process:
+        stdin = io.BytesIO()
+        stdout = io.BytesIO(f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+    with pytest.raises(copilot_model_probe.ProbeError) as failure:
+        copilot_model_probe.rpc(Process(), 3, "models.list")
+    assert failure.value.code == 32
 
 
 def test_pat_remote_host_uses_transient_systemd_without_credentials():

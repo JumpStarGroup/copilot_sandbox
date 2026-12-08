@@ -1,0 +1,25 @@
+........................................................................ [ 24%]
+........................................................................ [ 48%]
+........................................................................ [ 73%]
+............sssssss................s.............................s...... [ 97%]
+......                                                                   [100%]
+============================== warnings summary ===============================
+tests/test_migrations.py::test_initial_migration_matches_models_and_accepts_records
+tests/test_migrations.py::test_initial_migration_matches_models_and_accepts_records
+tests/test_migrations.py::test_initial_migration_matches_models_and_accepts_records
+tests/test_migrations.py::test_initial_migration_matches_models_and_accepts_records
+tests/test_migrations.py::test_unmigrated_database_is_not_accepted
+tests/test_migrations.py::test_pat_renewal_migration_backfills_only_successful_pat_hosts
+tests/test_migrations.py::test_pat_renewal_migration_backfills_only_successful_pat_hosts
+tests/test_migrations.py::test_existing_awaiting_delivery_migrates_without_changing_inflight_or_deleted_records[sqlite]
+tests/test_migrations.py::test_existing_awaiting_delivery_migrates_without_changing_inflight_or_deleted_records[sqlite]
+  C:\source\copilot_sandbox-native-local-development\.venv\Lib\site-packages\alembic\config.py:604: DeprecationWarning: No path_separator found in configuration; falling back to legacy splitting on spaces, commas, and colons for prepend_sys_path.  Consider adding path_separator=os to Alembic config.
+    util.warn_deprecated(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+SKIPPED [2] tests\test_host_process.py:150: Requires a POSIX shell.
+SKIPPED [5] tests\test_host_process.py:191: Requires a POSIX shell.
+SKIPPED [1] tests\test_migrations.py:156: Set MYSQL_MIGRATION_TEST_DATABASE_URL to an empty, dedicated MySQL test database.
+SKIPPED [1] tests\test_azure_sandboxes.py:299: The remote Sandbox uses a POSIX shell.
+285 passed, 9 skipped, 9 warnings in 55.47s

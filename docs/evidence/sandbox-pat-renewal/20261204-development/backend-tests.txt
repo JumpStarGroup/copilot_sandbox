@@ -1,0 +1,19 @@
+........................................................................ [ 26%]
+........................................................................ [ 52%]
+...................................................................sssss [ 78%]
+ss................s............................s............             [100%]
+============================== warnings summary ===============================
+tests/test_migrations.py::test_initial_migration_matches_models_and_accepts_records
+tests/test_migrations.py::test_initial_migration_matches_models_and_accepts_records
+tests/test_migrations.py::test_initial_migration_matches_models_and_accepts_records
+tests/test_migrations.py::test_initial_migration_matches_models_and_accepts_records
+tests/test_migrations.py::test_unmigrated_database_is_not_accepted
+tests/test_migrations.py::test_pat_renewal_migration_backfills_only_successful_pat_hosts
+tests/test_migrations.py::test_pat_renewal_migration_backfills_only_successful_pat_hosts
+tests/test_migrations.py::test_existing_awaiting_delivery_migrates_without_changing_inflight_or_deleted_records[sqlite]
+tests/test_migrations.py::test_existing_awaiting_delivery_migrates_without_changing_inflight_or_deleted_records[sqlite]
+  C:\Users\junqianz\.copilot\session-state\84651057-dea8-42b2-a37d-7fce5f215dec\files\pat-renewal-venv\Lib\site-packages\alembic\config.py:604: DeprecationWarning: No path_separator found in configuration; falling back to legacy splitting on spaces, commas, and colons for prepend_sys_path.  Consider adding path_separator=os to Alembic config.
+    util.warn_deprecated(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+267 passed, 9 skipped, 9 warnings in 45.06s

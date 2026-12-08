@@ -1,0 +1,10 @@
+2026-12-04 local baseline attempt, system Python 3.12
+Command selectors: the same seven selectors recorded in req-sandbox-pat-renewal.md section 10.4.
+Exit code: 4
+Collection failed before any test assertions ran:
+- tests/test_azure_sandboxes.py: ModuleNotFoundError: No module named 'requests'
+- tests/test_host_process.py: ModuleNotFoundError: No module named 'requests'
+- tests/test_api.py: ModuleNotFoundError: No module named 'cryptography'
+Pytest summary: 3 errors in 0.45s
+This is a retained failure summary, not the complete raw console log.
+Subsequent successful run used a session-private virtual environment, not this interpreter.

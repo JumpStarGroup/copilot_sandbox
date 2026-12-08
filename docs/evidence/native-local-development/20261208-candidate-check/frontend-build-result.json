@@ -1,0 +1,15 @@
+{
+  "cwd": "C:\\source\\copilot_sandbox-native-local-development",
+  "command": [
+    "C:\\Program Files\\nodejs\\npm.cmd",
+    "--prefix",
+    "frontend",
+    "run",
+    "build"
+  ],
+  "started_at": "2026-12-08T10:43:40.678656+08:00",
+  "environment_policy": "OS/tool path variables only; no inherited application credentials",
+  "exit_code": 0,
+  "duration_seconds": 20.297,
+  "finished_at": "2026-12-08T10:44:00.966842+08:00"
+}

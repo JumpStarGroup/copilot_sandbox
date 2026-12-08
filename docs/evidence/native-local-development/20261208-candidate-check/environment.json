@@ -1,0 +1,70 @@
+{
+  "cwd": "C:\\source\\copilot_sandbox-native-local-development",
+  "timestamp": "2026-12-08T10:43:03.857454+08:00",
+  "python": "C:\\source\\copilot_sandbox-native-local-development\\.venv\\Scripts\\python.exe",
+  "checks": [
+    {
+      "command": [
+        "git",
+        "--no-pager",
+        "branch",
+        "--show-current"
+      ],
+      "exit_code": 0,
+      "output": "feat/native-local-development\n"
+    },
+    {
+      "command": [
+        "git",
+        "--no-pager",
+        "rev-parse",
+        "HEAD"
+      ],
+      "exit_code": 0,
+      "output": "fcec9479ce7440c37104051b080cb64b0792d62f\n"
+    },
+    {
+      "command": [
+        "git",
+        "-c",
+        "core.longpaths=true",
+        "--no-pager",
+        "status",
+        "--short"
+      ],
+      "exit_code": 0,
+      "output": " M .env.example\n M README.md\n M backend/app.py\n M backend/azure_sandboxes.py\n M backend/database.py\n M backend/models.py\n M backend/sandbox_host.py\n M backend/service.py\n M backend/worker.py\n M compose.local-http.yaml\n M compose.pat-local.yaml\n M compose.shared.yaml\n M compose.worker.yaml\n M docs/design.md\n M frontend/src/i18n.js\n M frontend/src/main.jsx\n M frontend/vite.config.js\n M requirements.txt\n M scripts/start.py\n M tests/test_api.py\n M tests/test_azure_sandboxes.py\n M tests/test_host_process.py\n M tests/test_migrations.py\n M tests/test_service.py\n M tests/test_worker.py\n?? backend/configuration.py\n?? backend/copilot_model_probe.py\n?? docs/design/design-native-local-development.md\n?? docs/design/design-sandbox-pat-renewal.md\n?? docs/development/dev-native-local-development.md\n?? docs/development/dev-sandbox-pat-renewal.md\n?? docs/evidence/native-local-development/\n?? docs/evidence/sandbox-pat-renewal/\n?? docs/requirements/req-native-local-development.md\n?? docs/requirements/req-sandbox-pat-renewal.md\n?? docs/testing/test-native-local-development.md\n?? migrations/versions/0005_pat_renewal.py\n?? scripts/native.py\n?? tests/test_native_start.py\n"
+    },
+    {
+      "command": [
+        "C:\\source\\copilot_sandbox-native-local-development\\.venv\\Scripts\\python.exe",
+        "--version"
+      ],
+      "exit_code": 0,
+      "output": "Python 3.12.10\r\n"
+    },
+    {
+      "command": [
+        "node",
+        "--version"
+      ],
+      "exit_code": 0,
+      "output": "v22.23.5\r\n"
+    },
+    {
+      "command": [
+        "C:\\Program Files\\nodejs\\npm.cmd",
+        "--version"
+      ],
+      "exit_code": 0,
+      "output": "10.9.9\n"
+    },
+    {
+      "command": "Get-Command docker -ErrorAction SilentlyContinue / shutil.which docker",
+      "available": false,
+      "path": null,
+      "executed_container_operations": false
+    }
+  ],
+  "private_env_files_read": false
+}

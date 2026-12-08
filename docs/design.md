@@ -242,7 +242,7 @@ GitHub OAuth App 或 GitHub App 的选择，需评估个人账号与 EMU 的应�
 
 ### 4.3 Copilot CLI 授权与 token 获取
 
-当前按用户决定优先测试 PAT：API 直接向 Azure 创建独立命名的 Group 凭据，worker 以引用创建 Sandbox 并启动后台 host。该路径默认关闭，平台不自动核验 GitHub 身份、凭据来源或客户端可用性。为排查创建 HTTP 400，PAT 测试路径采用最简 preset 请求，镜像、规格及生命周期由 Azure 决定，而非平台配置；此前实例在空闲 5 分钟后暂停，新实例需核查。平台按 CLI 当前更新渠道升级旧版 CLI，再核对 host 实际使用的版本；新申请已实测自动升级和客户端新建会话，暂停恢复仍待验证。配置、权限和限制见 [README](../README.md#pat-路径隔离-poc) 及 [测试记录](aca-copilot-sandbox-test-2026-11-22.md)。
+当前按用户决定优先测试 PAT：API 直接向 Azure 创建独立命名的 Group 凭据，worker 以引用创建 Sandbox 并启动后台 host。该路径默认关闭，平台不自动核验 GitHub 身份、凭据来源或客户端可用性。为排查创建 HTTP 400，历史 PAT 测试曾采用不含 lifecycle 的最简 preset 请求，实例实测为空闲 5 分钟暂停。2026-12-04 用户另行确认并授权后续新建显式携带部署空闲间隔（默认 1800 秒）的 Memory 自动暂停并禁用自动删除；镜像及 CPU／内存仍不覆盖，已有实例不变。代码已发送该策略不等于 Azure 已保存，真实新建后须 GET 核对；不自动去掉策略重试。平台按 CLI 当前更新渠道升级旧版 CLI，再核对 host 实际使用的版本；历史新申请已实测自动升级和客户端新建会话，暂停恢复及本轮新策略仍待真实验证。配置、权限和限制见 [README](../README.md#pat-路径隔离-poc)、[关联需求 AC-09](requirements/req-sandbox-pat-renewal.md#12-关联补充新建-copilot-sandbox-默认空闲-30-分钟暂停)及 [历史测试记录](aca-copilot-sandbox-test-2026-11-22.md)。
 
 #### 后续方案：Sandbox 发起 device flow，网站引导授权
 

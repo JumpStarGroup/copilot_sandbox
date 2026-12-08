@@ -7,7 +7,7 @@ from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from backend.app import create_app
-from backend.azure_sandboxes import AmbiguousOperationError
+from backend.azure_sandboxes import AmbiguousOperationError, AzureSandboxHttpError
 from backend.device_flow import DeviceFlowStatus
 from backend.models import AuditEntry, Base, SandboxRequest, SandboxResource, User, utcnow
 from backend.worker import SandboxWorker
@@ -243,6 +243,148 @@ def test_pat_credential_uncertain_result_requires_reconciliation(app, client, mo
     status = client.get(path).json
     assert status["provisioning_status"] == "needs_reconciliation" and not status["can_activate"]
     assert client.post(path, headers={"X-CSRF-Token": me["csrf"]}, json={"confirmed": True, "pat": "github_pat_test_secret"}).status_code == 409
+
+
+@pytest.fixture
+def renewable_pat_resource(app, pat_resource):
+    with Session(app.extensions["db_engine"]) as db:
+        resource = db.get(SandboxResource, pat_resource)
+        resource.azure_sandbox_id = "sandbox-original"
+        resource.pat_credential_name = "credential-original"
+        resource.pat_activated_at = utcnow() - timedelta(days=30)
+        resource.device_auth_status = "pat_ready"
+        resource.lifecycle_status = "running"
+        resource.provisioning_status = "completed"
+        resource.readiness_status = "ready"
+        db.commit()
+    app.config.update(PAT_ACTIVATION_AVAILABLE=True, PAT_RENEWAL_AVAILABLE=True)
+    return pat_resource
+
+
+class RenewalAzure:
+    def __init__(self, resource_id, *, error=None):
+        self.resource_id = resource_id
+        self.error = error
+        self.calls = []
+        self.refs = ["credential-original"]
+
+    def get(self, sandbox_id):
+        self.calls.append(("get", sandbox_id))
+        return {"id": sandbox_id, "credentialRefs": self.refs, "labels": {"platform-resource": self.resource_id}}
+
+    def get_credential_state(self, name):
+        self.calls.append(("credential_get", name))
+        return "Ready"
+
+    def create_pat_credential(self, name, pat):
+        self.calls.append(("credential_put", name))
+        assert pat == "github_pat_new_private_value"
+        if self.error:
+            raise self.error
+
+
+@pytest.mark.parametrize(("lifecycle", "auth"), [("running", "pat_ready"), ("stopped", "expired")])
+def test_pat_update_replaces_only_original_credential_and_never_persists_secret(
+    app, client, monkeypatch, renewable_pat_resource, caplog, lifecycle, auth,
+):
+    resource_id = renewable_pat_resource
+    with Session(app.extensions["db_engine"]) as db:
+        resource = db.get(SandboxResource, resource_id)
+        resource.lifecycle_status, resource.device_auth_status = lifecycle, auth
+        db.commit()
+    azure = RenewalAzure(resource_id)
+    app.extensions["pat_azure_client"] = azure
+    me = login(client, monkeypatch)
+    path = f"/api/v1/resources/{resource_id}/pat"
+    payload = {"confirmed": True, "pat": "github_pat_new_private_value"}
+    assert client.post(path, json=payload).status_code == 403
+    assert client.post(path, headers={"X-CSRF-Token": me["csrf"]}, json={"confirmed": True, "pat": "ghp_bad"}).status_code == 400
+    response = client.post(path, headers={"X-CSRF-Token": me["csrf"]}, json=payload)
+    assert response.status_code == 202
+    assert response.json["operation_type"] == "update_pat"
+    assert response.json["pat_verification_status"] == "not_run"
+    assert azure.calls == [
+        ("get", "sandbox-original"), ("credential_get", "credential-original"),
+        ("credential_put", "credential-original"),
+    ]
+    assert client.post(path, headers={"X-CSRF-Token": me["csrf"]}, json=payload).status_code == 409
+    assert client.post(f"/api/v1/resources/{resource_id}/stop", headers={"X-CSRF-Token": me["csrf"]}).status_code == 409
+    status = client.get(path)
+    assert status.headers["Cache-Control"] == "no-store"
+    assert status.json["azure_sandbox_id"] == "sandbox-original"
+    with Session(app.extensions["db_engine"]) as db:
+        resource = db.get(SandboxResource, resource_id)
+        assert resource.pat_credential_name == "credential-original" and resource.lifecycle_status == lifecycle
+        stored = str({c.name: getattr(resource, c.name) for c in resource.__table__.columns})
+        stored += str([(e.reason, e.safe_metadata) for e in db.scalars(select(AuditEntry))])
+    assert payload["pat"] not in stored + response.get_data(as_text=True) + status.get_data(as_text=True) + caplog.text
+    assert len(azure.calls) == 3  # Status reads and conflicting operations never call Azure.
+    for login_name, github_id in (("other", 3), ("reviewer", 4)):
+        other = login(client, monkeypatch, login=login_name, github_id=github_id)
+        assert client.get(path).status_code == 404
+        assert client.post(path, headers={"X-CSRF-Token": other["csrf"]}, json=payload).status_code == 404
+    assert len(azure.calls) == 3
+
+
+@pytest.mark.parametrize("reason", ["disabled", "uninitialized", "deleted", "shared", "binding", "missing"])
+def test_pat_update_rejects_unsafe_targets_before_writing(
+    app, client, monkeypatch, renewable_pat_resource, reason,
+):
+    resource_id = renewable_pat_resource
+    azure = RenewalAzure(resource_id)
+    app.extensions["pat_azure_client"] = azure
+    if reason == "disabled":
+        app.config["PAT_RENEWAL_AVAILABLE"] = False
+    elif reason == "binding":
+        azure.refs = ["someone-elses-credential"]
+    elif reason == "missing":
+        def missing(_name):
+            raise AzureSandboxHttpError(404)
+        azure.get_credential_state = missing
+    else:
+        with Session(app.extensions["db_engine"]) as db:
+            resource = db.get(SandboxResource, resource_id)
+            if reason == "uninitialized":
+                resource.pat_activated_at = None
+            elif reason == "deleted":
+                resource.lifecycle_status = "deleted"
+            else:
+                application = SandboxRequest(user_id=resource.owner_user_id, purpose="other", status="approved")
+                db.add(application)
+                db.flush()
+                db.add(SandboxResource(
+                    request_id=application.id, owner_user_id=resource.owner_user_id, environment_name="other",
+                    pat_credential_name="credential-original",
+                ))
+            db.commit()
+    me = login(client, monkeypatch)
+    response = client.post(f"/api/v1/resources/{resource_id}/pat", headers={"X-CSRF-Token": me["csrf"]},
+                           json={"confirmed": True, "pat": "github_pat_new_private_value"})
+    assert response.status_code == (503 if reason == "disabled" else 502 if reason == "missing" else 409)
+    assert not any(call[0] == "credential_put" for call in azure.calls)
+
+
+@pytest.mark.parametrize("error, expected, state", [
+    (AmbiguousOperationError("private-response"), 503, "unknown"),
+    (AzureSandboxHttpError(403), 502, "failed"),
+])
+def test_pat_update_retains_known_and_uncertain_outcomes(
+    app, client, monkeypatch, renewable_pat_resource, error, expected, state,
+):
+    resource_id = renewable_pat_resource
+    azure = RenewalAzure(resource_id, error=error)
+    app.extensions["pat_azure_client"] = azure
+    me = login(client, monkeypatch)
+    path = f"/api/v1/resources/{resource_id}/pat"
+    response = client.post(path, headers={"X-CSRF-Token": me["csrf"]},
+                           json={"confirmed": True, "pat": "github_pat_new_private_value"})
+    assert response.status_code == expected
+    status = client.get(path).json
+    assert status["pat_update_status"] == state and status["pat_verification_status"] == "not_run"
+    assert status["lifecycle_status"] == "running"
+    assert status["can_update_pat"] is (state == "failed")
+    assert "private-response" not in str(status) + response.get_data(as_text=True)
+    assert len([c for c in azure.calls if c[0] == "credential_put"]) == 1
 
 
 def test_stale_pat_submission_is_not_automatically_retried(app, client, monkeypatch, pat_resource):

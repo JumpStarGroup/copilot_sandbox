@@ -1,0 +1,3 @@
+PASS: existing client sends replacement material to the same named credential PUT endpoint
+PASS: no sandbox create/delete/restart request, no reference reassignment, no redirect
+MOCK ONLY: does not prove Azure acceptance, token reload, ownership isolation, or Copilot inference

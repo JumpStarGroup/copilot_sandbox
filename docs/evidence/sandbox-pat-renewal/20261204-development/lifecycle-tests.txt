@@ -1,0 +1,5 @@
+.............................s.......................................... [ 67%]
+...................................                                      [100%]
+=========================== short test summary info ===========================
+SKIPPED [1] tests\test_azure_sandboxes.py:299: The remote Sandbox uses a POSIX shell.
+106 passed, 1 skipped in 19.18s

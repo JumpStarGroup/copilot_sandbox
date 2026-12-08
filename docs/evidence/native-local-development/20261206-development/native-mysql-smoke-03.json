@@ -1,0 +1,14 @@
+{
+  "mysql_version": "8.4.13",
+  "checks": [
+    "owned MySQL 8.4.13 ready; credentials set before accepting client connections",
+    "native-migrate and real MySQL schema gate",
+    "real MySQL integration, old-state migration and PAT eligibility backfill",
+    "real Vite page, proxied MySQL health and OAuth initiation without external login",
+    "real API/MySQL persistence, request/approval, CSRF/owner/admin, disabled PAT and logout",
+    "owned processes stopped; no active MySQL listener; TCP TIME_WAIT is not a service"
+  ],
+  "status": "passed",
+  "identity": "synthetic JWT only; not real GitHub login",
+  "azure": "no Azure operations; PAT gate rejection only"
+}

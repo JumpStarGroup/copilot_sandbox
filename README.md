@@ -2,10 +2,11 @@
 
 项目目标与验收范围见 [设计文档](docs/design.md)。平台运行时通过 Azure REST API 操作 ACA Sandbox，**运行时不依赖 Azure CLI**；下文的 Azure 部署脚本需要 Azure CLI。
 
-Sandbox ID 展示／复制及新建 Labels 按 [双向关联技术设计](docs/design/design-environment-sandbox-correspondence.md) v1.3 第 13 节实现；lifecycle 定制后置。本机源码变更不代表已部署或已在 Azure 核验。
+Sandbox ID 展示／复制及新建 Labels 按 [双向关联技术设计](docs/design/design-environment-sandbox-correspondence.md) v1.3 第 13 节实现。2026-12-04 用户另行确认新建 Copilot Sandbox 显式请求默认 30 分钟 Memory 自动暂停，范围见 [PAT 更新关联需求 AC-09](docs/requirements/req-sandbox-pat-renewal.md#12-关联补充新建-copilot-sandbox-默认空闲-30-分钟暂停)。本机源码变更不代表已部署或已在 Azure 核验。
 
 **使用入口**
 
+- [原生本地整站开发](#native-local-start)：本机 Python、Vite 和 MySQL，不依赖 Docker。
 - [本机 HTTP PoC 启动](#local-http-start)：在本机运行网站。
 - [新 Azure 环境首次部署](#aca-new-environment)：统一入口，手动分阶段运行 Azure CLI，不依赖 GitHub Actions。
 - [原 PoC 部署与诊断记录](#aca-prerequisites)：仅针对原资源；已有环境不要重跑首发。
@@ -13,7 +14,7 @@ Sandbox ID 展示／复制及新建 Labels 按 [双向关联技术设计](docs/d
 
 ## 当前状态
 
-本机 HTTP 模式支持 GitHub 登录、申请及管理员审批，不要求 Azure 配置，也不启动 Azure worker。批准只保存“待激活”记录，不创建 Sandbox；申请人可在“我的申请”或“我的 Sandbox”查看激活页面及同账号提示。
+本机完整平台支持 GitHub 登录、申请及管理员审批，并始终运行平台 worker，要求 Azure 身份、目标及镜像配置。PAT 激活和更新分别由 `.env` 开关控制；关闭 PAT 不会停止 worker 或取消此前已受理的任务。批准本身不等于已创建 Sandbox；激活和资源操作可能产生 Azure 费用。
 
 **默认不启用真实激活**：Device Flow 正式门禁保持关闭；PAT 路径通过独立的 `PAT_ACTIVATION_AVAILABLE` 开关控制，默认为 `false`。平台已实测用新申请完成 PAT 提交、Sandbox 创建、CLI 自动升级、host 启动和客户端新建会话；凭据来源、隔离和恢复可靠性仍未验证，不得用于生产。此前一次恢复后重启 host 才恢复连接，另一次则无需重启。详情与限制见 [测试记录](docs/aca-copilot-sandbox-test-2026-11-22.md)。不要通过修改数据库绕过限制。
 
@@ -26,6 +27,16 @@ Sandbox ID 展示／复制及新建 Labels 按 [双向关联技术设计](docs/d
 只在受控测试环境并经确认后开启：先备份数据库、运行 Alembic 到最新版本，然后配置 API 和 worker 的 Azure 身份、同一目标 Group 及 worker 镜像，启动含 worker 的 Compose 部署，最后设置 `PAT_ACTIVATION_AVAILABLE=true`。API 因直传也需要 Azure 身份，扩大了持有该身份的进程范围；应由管理员按最小权限配置和评审。网站必须使用受信任的 HTTPS（本机 loopback HTTP 仅限本机测试），禁止代理、APM 或错误追踪记录请求体或凭据响应。不要把 PAT 发到聊天或保存到配置文件。`DEVICE_CODE_KEY` 不用于 PAT 路径。
 
 凭据 `Ready` 仅表示 Azure 凭据资源就绪，平台不验证 PAT 对应账号、有效 Copilot 权限或唯一注入来源。host 的临时 systemd 单元使用当前镜像的 root/HOME，配置异常退出重启；初始运行检查失败时尝试停止该单元，但不保证冷启动自启、暂停恢复后的重连或长期稳定。服务状态不代表客户端可用：须由申请人以同账号在客户端发现 environment 并实际创建和继续会话，再人工确认。失败的 host 重试要求 Sandbox 已运行；若同名服务仍存在，须先人工核查，不能盲目替换。凭据创建超时或 API 中断后可能进入人工对账，不会自动重新提交；未确认前不能重复创建。超过十分钟的中断提交在读取激活状态时标记为需要对账。凭据及 Sandbox 删除后的凭据清理、撤销、自动恢复和多用户组级隔离均未实现或验证；测试结束须由管理员另行核查并经确认处理。
+
+### 更新已有 Sandbox 的 PAT
+
+“我的 Sandbox”对已完成 PAT host 初始化的本人资源提供“更新 PAT”弹窗。新 PAT 只经 API 提交给 ADC 原命名凭据的 PUT 接口，不存入数据库、worker 任务或远程命令；原 Sandbox ID、文件、凭据引用及 Memory 策略不变，不默认停止或重启。旧 PAT 过期不影响通过平台 Azure 身份提交替换。接口为本人专用 `POST/GET /api/v1/resources/<id>/pat`，管理员无代更新权限。
+
+`PAT_RENEWAL_AVAILABLE` 默认 `false`，还须已有 `PAT_ACTIVATION_AVAILABLE=true` 且非审批模式。经环境授权后，先备份并执行 Alembic 至 `0005_pat_renewal` 或更新版本，再更新匹配的 API/worker，最后开启门禁；`compose.pat-local.yaml` 可透传此开关。迁移仅对具有 PAT 引用、`pat_ready` 与 host 初始化成功审计的历史资源回填资格，不把尚未初始化的旧资源误认为已激活。不能通过改数据库绕过资格，也不能混用不认识 `update_pat` 的旧 worker。
+
+凭据就绪后，worker 在原 Sandbox 启动一次新的 Copilot CLI 模型列表检查（官方 SDK 的 stdio `auth.getStatus`/`models.list` 协议），不创建聊天会话、不发送生成提示；停止的目标会按既有策略恢复，可能产生费用。目标需有 Python 3 和支持 headless stdio 的 CLI；不兼容、鉴权错误、空列表或超时明确显示检查失败/未知，不用静态模型列表替代。凭据应用与模型列表检查分别显示，不代表原客户端会话已恢复或生成能力已验证。该 CLI 适配与 ADC 轮换仍须在指定真实目标验证，不宣称本机测试等于云端验收。
+
+关闭弹窗不取消已受理任务。PUT 超时或 API 中断后不自动重发，新值也不能自动回滚为旧 PAT；状态会保留并要求管理员核查。模型检查失败仍保留“凭据已更新”的事实，默认不重复 PUT 或重启。PAT 只在网页密码框安全输入，不发送到聊天或 Issue。本机代码与构建不代表已迁移或部署。
 
 平台在 host 启动前检查禁用自动更新时的 CLI 版本，低于 `1.0.114` 时尝试运行 `copilot update` 并再次检查。新申请已实测从 `1.0.105` 自动升级到 `1.0.114` 后启动 host，客户端新建会话收到回复。更新使用 CLI 当前渠道，是否为 stable 取决于 CLI 配置。更新失败或超时须人工对账，不能假定安装未发生；不要仅凭凭据就绪或 Sandbox 创建成功认定激活完成。
 
@@ -76,39 +87,113 @@ git remote -v
 
 首次暂存前人工检查候选文件，特别是配置模板、源码和文档中是否含凭据或不宜分享的测试信息。忽略规则不是密钥扫描，也不能阻止 `git add -f` 强制添加；对已跟踪的文件同样不生效。今后如误提交凭据，应先撤销或轮换，再处理 Git 历史，不能仅补充忽略规则。
 
-<a id="local-http-start"></a>
+<a id="native-local-start"></a>
 
-## 本机 HTTP PoC 启动
+## 原生本地整站开发（无需 Docker）
 
-1. 在 GitHub 创建网站 OAuth 应用，回调地址设置为 `http://127.0.0.1:8080/api/auth/callback`。当前审批阶段不需要 Azure 服务主体或 Sandbox Group。
-2. 如果 `.env` 不存在，复制 `.env.example` 为 `.env`；不要覆盖已有配置。填写配置并限制该文件的访问权限。`APP_SECRET` 和 `JWT_SECRET` 分别使用至少 32 个字符的独立随机秘密，可在本机分别运行两次 `python -c "import secrets; print(secrets.token_hex(32))"` 生成；`DATABASE_URL` 使用 `mysql+pymysql://用户:密码@mysql:3306/sandbox`，其中用户名和密码的特殊字符须进行 URL 百分号编码，并与 MySQL 配置一致。不要提交 `.env`、密钥或证书。
-3. 本机 HTTP 不需要证书；`compose.local-http.yaml` 固定监听 `127.0.0.1:8080`，并固定使用 `PUBLIC_BASE_URL=http://127.0.0.1:8080`、`COOKIE_SECURE=false`。此模式不能供其他设备访问，不得通过代理或端口转发暴露到网络。
-4. 在项目根目录运行 [启动脚本](scripts/start.py)（需要 Python 3 和支持 `up --wait` 的 Docker Compose v2）：
+本机两种模式使用**同一份 `.env`、同一套业务配置规则和同一个启动入口**：
 
-   ```text
-   python scripts/start.py local-http
-   ```
+| 配置 | 运行方式 |
+| --- | --- |
+| `RUN_MODE=native` | 本机 Python API、Node/Vite、平台 worker，连接已准备并运行的本机独占 MySQL；不调用 Docker。 |
+| `RUN_MODE=container` | Docker Compose 运行 MySQL、API、worker、Nginx/Web。 |
 
-   Linux 上如果 Python 3 的命令名为 `python3`，将示例中的 `python` 换为 `python3`。脚本等待 MySQL 健康、执行 `alembic upgrade head`、启动 API 和 Web，并显示容器状态；任一步失败即停止，不启动 Azure worker。运行前确认当前 Docker context 和 Compose 项目是自己获准操作的本机环境；不要对共享实例运行此命令。
+`RUN_MODE` 是本机启动器的必填选项，不传给业务组件；缺失不代表 Azure 模式。
+Azure 直接启动组件，从环境变量和 Secrets 注入配置，不读取本机 `.env`。
+业务参数共用默认值和类型规则；数据库地址、身份和 Cookie 设置仍应匹配实际环境。
 
-5. 本机浏览器访问 `http://127.0.0.1:8080`。同一台机器的其他用户或恶意程序仍可能访问本机服务；不要将此模式用于生产。
+### 准备和配置
 
-如默认 Python 包源在构建环境中不可访问，可先执行 `docker compose -f compose.local-http.yaml build --build-arg PIP_INDEX_URL=https://可信包源/simple api`。构建参数可能进入构建记录，URL 不得包含用户名、密码或 token。
-
-MySQL 使用 named volume 持久化。数据库未迁移或 schema 版本不匹配时 API 和 worker 不会正常启动。已有早期原型数据库不能直接套用初始迁移：先备份并制定数据迁移方案，不要删除其卷。不要使用 `docker compose down -v`，除非明确决定删除数据库。
-
-### 本机 PAT 测试模式
-
-默认的 `compose.local-http.yaml` 固定为仅审批模式。经确认后，本机可叠加 `compose.worker.yaml` 和 `compose.pat-local.yaml`，启动 worker 并开放 PAT 激活；只监听本机 loopback，不得用于共享网络或生产。先检查数据库中没有待执行任务、完成受保护的数据库备份，并准备 API 和 worker 所需的 Azure 配置。迁移和重新部署会短暂中断现有服务：
+两种模式的本机启动器都使用 Python 3.12 和项目依赖；原生模式另需 Node.js、
+前端依赖及已运行的本机 MySQL。已有依赖和配置时不要覆盖；缺失时在本 worktree 恢复：
 
 ```powershell
-docker compose -f compose.local-http.yaml -f compose.worker.yaml -f compose.pat-local.yaml build api worker web
-docker compose -f compose.local-http.yaml -f compose.worker.yaml -f compose.pat-local.yaml run --rm --no-deps api python -m alembic upgrade head
-docker compose -f compose.local-http.yaml -f compose.worker.yaml -f compose.pat-local.yaml up -d
-docker compose -f compose.local-http.yaml -f compose.worker.yaml -f compose.pat-local.yaml ps
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+# 仅 native 需要本机前端依赖。
+npm --prefix frontend ci
+# 仅在 .env 不存在时复制，不能覆盖已有凭据。
+Copy-Item .\.env.example .\.env
 ```
 
-配置缺失或迁移失败时不要继续开放入口。用户提交 PAT 后将调用真实 Azure 并可能产生费用；容器健康及页面可见不等于客户端会话已验收。不要将 PAT 或环境变量值粘贴到终端、日志或聊天。恢复仅审批模式前，也应先确认 worker 中没有正在执行的操作。
+编辑私人 `.env`，字段见唯一模板 [`.env.example`](.env.example)：
+
+- `RUN_MODE` 必须为 `native` 或 `container`。
+- `DATABASE_URL` 显式选择独占库，账号密码中的特殊字符须 URL 编码。
+  native 例如 `mysql+pymysql://开发账号:编码密码@127.0.0.1:3307/sandbox_native`；
+  container 使用 `mysql+pymysql://开发账号:编码密码@mysql:3306/开发库`，
+  并填写匹配的 `MYSQL_DATABASE`、`MYSQL_USER`、原始 `MYSQL_PASSWORD` 及独立
+  `MYSQL_ROOT_PASSWORD`。后四项仅用于容器初始化，已有卷不会因修改配置而自动轮换密码。
+- 填写两个独立且至少 32 字符的 `APP_SECRET`/`JWT_SECRET`、OAuth App 的
+  `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` 和显式的 `ADMIN_GITHUB_LOGINS`。
+  不再从模板默认授予某个个人账号管理员权限。
+- 两种模式始终要求 Azure 目标、镜像及当前认证方式所需的身份字段。
+  `client_secret` 使用租户/客户端 ID 和 secret；`managed_identity`
+  不要求服务主体 secret，但运行环境必须实际提供可用的托管身份。
+- `WEB_PORT` 默认 8080，`API_PORT` 默认 5000；
+  `PUBLIC_BASE_URL` 留空时按 `http://127.0.0.1:<WEB_PORT>` 派生。
+  显式 origin 必须与入口一致，`COOKIE_SECURE=false`；
+  不覆盖冲突配置或偷偷换端口。OAuth 回调也须匹配，例如
+  `http://127.0.0.1:8080/api/auth/callback`。
+- 必填项缺失/空值报错；可选项缺失/空值使用默认或保持可选为空；
+  非空非法值明确失败。dotenv 不插值终端变量，不继承终端中的应用凭据或 Compose 配置覆盖。
+  TLS 开关和 CA 路径通过 `DATABASE_TLS_*` 配置；容器 CA 路径须在对应容器内可读。
+
+先确认指定开发库和 Azure 目标已获授权、没有未知的历史任务。
+**即使两个 PAT 开关关闭，常驻 worker 也可能处理已受理任务并产生 Azure 费用。**
+container 还须确认当前 Docker context 和 Compose 项目是自己获准操作的本机环境。
+启动及显式迁移保留终端中的 `DOCKER_*` 客户端设置（包括 context、host、
+配置目录及 TLS）和 `COMPOSE_PROJECT_NAME`，不改用其他目标或项目；
+未指定时沿用 Docker/Compose 自身默认选择。这些是客户端控制参数，不写入应用 `.env`，
+不注入 API/worker/原生迁移组件。其他 `COMPOSE_*` 覆盖（如 `COMPOSE_FILE`、
+`COMPOSE_PROFILES`、`COMPOSE_ENV_FILES`）仍被隔离，编排文件和业务配置由启动器明确提供。
+配置非空不代表云权限或真实目标已验证。
+
+### 显式迁移、启动与重启
+
+首次使用独占开发库或有新迁移时，先备份并获准后执行迁移。普通启动不自动迁移、
+建库或清库；container 的显式迁移会先准备该项目 MySQL，再运行迁移容器，但不启动 worker。
+
+```powershell
+.\.venv\Scripts\python.exe scripts\start.py migrate
+.\.venv\Scripts\python.exe scripts\start.py
+```
+
+默认访问 `http://127.0.0.1:8080`。原生模式等待 API、Vite 代理和 worker 就绪后才报告
+`Native portal ready`；容器模式使用支持 `--wait` 的 Compose v2 等待组件健康。
+容器失败可能留下部分已启动服务，应核查该项目，不盲目删除容器或数据卷。
+
+原生前端支持 HMR，后端关闭 debugger/reloader。修改 `.env` 或 Python 后，在自己启动的终端按
+Ctrl+C 再执行启动命令；只清理本轮 API、前端和 worker，不停止本机 MySQL。
+API 和原生 Vite 代理日志不输出 OAuth 查询参数。两种模式均仅监听本机 loopback，
+不用于共享网络或生产，不代替部署代理、HTTPS 或生产策略。
+
+### PAT 与旧配置迁移
+
+PAT 默认关闭。将 `.env` 中 `PAT_ACTIVATION_AVAILABLE=true` 后正常启动即可开放 PAT 激活，
+无需 `--pat`；启用更新再设置 `PAT_RENEWAL_AVAILABLE=true`。更新开启而激活关闭会明确报错。
+`compose.pat-local.yaml` 不再强制覆盖配置；API/worker 使用匹配的代码和迁移，
+更新资格、权限、未知结果及人工对账规则不变。PAT 只在网页密码框输入，不保存到配置或聊天。
+
+旧 `.env.native` 不再被默认读取。先分别保留两份旧配置的私人备份，核对重复字段，
+再把有效配置合并到 `.env` 并补上 `RUN_MODE`；有不同非空值时人工决定，不能覆盖部署凭据。
+本 worktree 的一次性迁移已获准保留原 `.env.native` 和 `.env.before-unified-20261207`；
+后续只维护 `.env`。配置及备份均被 Git/Docker 构建上下文排除，不能提交。
+
+旧 `native`、`native-migrate`、`local-http` 命令仅保留带提示的兼容入口，并校验文件中的
+`RUN_MODE`；不再强制审批模式。`--pat` 已删除，端口改在文件配置。
+切换模式不自动替换 `DATABASE_URL`，也不搬运、合并或删除数据库数据。
+目前同步的 PAT 模型检查仍采用协议式探针，“直接 CLI 检查”改造尚未完成；
+本机启动、合成测试或容器健康均不能替代真实 PAT、OAuth、客户端连接和空闲暂停验收。
+
+<a id="local-http-start"></a>
+
+## 本机容器 HTTP 模式
+
+设置 `RUN_MODE=container` 并配置匹配的容器数据库账号，使用上文相同的显式迁移和启动命令。
+本机编排文件为 `compose.local-http.yaml`，已包含常驻 worker；不再需要另叠 PAT 文件来开启激活。
+根目录 HTTPS Compose 和 ACA 部署仍是独立的显式部署路径，不由 `RUN_MODE` 自动选择。
+MySQL 容器使用 named volume 持久化，不要为修复 schema 问题执行 `docker compose down -v`。
 
 Sandbox 创建明确失败且既有 PAT 凭据仍为 `Ready` 时，所有者可在核对 Azure 中是否已有对应 Sandbox 后使用同一凭据重试，无须再次提交 PAT。请求结果不确定时必须先对账，平台不会自动重试。新产生的创建错误会区分配置、Azure 身份和 HTTP 状态码；不记录 Azure 原始响应内容，旧错误不会自动补全诊断信息。
 
@@ -116,7 +201,7 @@ Sandbox 创建明确失败且既有 PAT 凭据仍为 `Ready` 时，所有者可�
 
 标准 Sandbox 创建使用 `AZURE_SANDBOX_DISK_IMAGE` 公共镜像名称；若使用 Sandbox Group 内私有镜像，设置 `AZURE_SANDBOX_DISK_IMAGE_PUBLIC=false` 并填入镜像 ID。`AZURE_SANDBOX_CPU` 和 `AZURE_SANDBOX_MEMORY` 必须同时填写或同时留空；留空时标准创建显式发送 `1000m`、`2048Mi`。标准创建默认空闲暂停 1800 秒并使用 Memory 模式。
 
-PAT 测试路径使用此前手工成功的最简 Copilot preset 请求，仅发送预设类型、凭据引用和标签，不发送上述镜像、规格或生命周期设置。本机平台调整后已有一次真实创建成功，但尚不能确定原 HTTP 400 的具体原因。实际设置由 Azure 决定，此前实例为空闲 300 秒后暂停且关闭自动删除；新实例不能假设设置相同，须在创建后核查。费用和恢复后客户端连接也需验证。
+PAT 创建保留 Copilot preset、凭据引用和标签，不发送上述镜像或规格，但与标准创建一样显式发送生命周期：`autoSuspendPolicy.enabled=true`、`interval=AZURE_SANDBOX_IDLE_SECONDS`（默认 `1800` 秒／30 分钟）、`mode=Memory`，并关闭自动删除。只影响更新代码后新建的资源，不修改已有 Sandbox；部署显式覆盖该秒数时仍遵循其配置。此前省略生命周期的实例实测为 300 秒，本轮不将历史成功当作新字段组合已在 Azure 验证；真实新建后须通过 GET 核对策略，并另验暂停及恢复行为。若 Azure 拒绝创建，不自动去掉 lifecycle 退回 5 分钟或重复创建；沿用现有失败／未知结果对账。
 
 数据平面客户端目前只支持 `AZURE_SANDBOX_API_VERSION=2026-09-01-preview`，其他版本会在发出请求前被拒绝；不同版本的 REST 方法可能不同，不能直接套用旧版 SDK 的方法。参见 [Azure 数据平面规范](https://github.com/Azure/azure-rest-api-specs/blob/main/specification/app/data-plane/ContainerApps/preview/2026-09-01-preview/containerappssandbox.json)。
 
@@ -813,3 +898,7 @@ PORTAL_E2E_URL=http://127.0.0.1:5173 python3 -m pytest -q tests/e2e
 MySQL 集成测试需使用名称以 `sandbox_test_` 开头的独立、已迁移测试库，设置 `MYSQL_TEST_DATABASE_URL` 后运行 `python -m pytest -q tests\integration\test_mysql.py`。本地浏览器/API/MySQL 联合测试还需配置 `LIVE_PORTAL_URL`、`LIVE_TEST_JWT_SECRET` 与测试服务使用的 JWT 密钥一致；它使用合成会话，不启动 Azure worker，也不能代替真实 GitHub 登录和 ACA 验收。
 
 MySQL 旧版数据迁移测试另需设置 `MYSQL_MIGRATION_TEST_DATABASE_URL`，指向名称以 `sandbox_test_` 开头的**空白、独立** MySQL 数据库；该测试会在库中创建表和测试记录，不能指向现有业务库。
+
+PAT 历史激活资格回填的 MySQL 验证另需 `MYSQL_PAT_RENEWAL_TEST_DATABASE_URL`，指向另一份
+`sandbox_test_` 开头的空白独占库；运行 `python -m pytest -q tests\test_migrations.py -k pat_renewal`。
+不能与上述旧状态迁移测试共用同一库，两项测试分别创建其历史 schema 和记录。

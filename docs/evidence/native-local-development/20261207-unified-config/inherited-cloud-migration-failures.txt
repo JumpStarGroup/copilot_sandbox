@@ -1,0 +1,49 @@
+FFF                                                                      [100%]
+================================== FAILURES ===================================
+____ test_first_migration_creates_current_schema_and_refuses_a_second_run _____
+tests\test_aca_first_deployment.py:219: in test_first_migration_creates_current_schema_and_refuses_a_second_run
+    cloud_first.migrate()
+backend\cloud_first.py:58: in migrate
+    raise ConfigurationError("The first-deployment migration revision changed; review the candidate.")
+E   backend.cloud_first.ConfigurationError: The first-deployment migration revision changed; review the candidate.
+_________ test_first_migration_refuses_existing_tables_before_alembic _________
+tests\test_aca_first_deployment.py:233: in test_first_migration_refuses_existing_tables_before_alembic
+    cloud_first.migrate()
+backend\cloud_first.py:58: in migrate
+    raise ConfigurationError("The first-deployment migration revision changed; review the candidate.")
+E   backend.cloud_first.ConfigurationError: The first-deployment migration revision changed; review the candidate.
+
+During handling of the above exception, another exception occurred:
+tests\test_aca_first_deployment.py:232: in test_first_migration_refuses_existing_tables_before_alembic
+    with pytest.raises(cloud_first.ConfigurationError, match="not empty"):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: Regex pattern did not match.
+E    Regex: 'not empty'
+E    Input: 'The first-deployment migration revision changed; review the candidate.'
+_________ test_first_migration_refuses_existing_views_before_alembic __________
+tests\test_aca_first_deployment.py:244: in test_first_migration_refuses_existing_views_before_alembic
+    cloud_first.migrate()
+backend\cloud_first.py:58: in migrate
+    raise ConfigurationError("The first-deployment migration revision changed; review the candidate.")
+E   backend.cloud_first.ConfigurationError: The first-deployment migration revision changed; review the candidate.
+
+During handling of the above exception, another exception occurred:
+tests\test_aca_first_deployment.py:243: in test_first_migration_refuses_existing_views_before_alembic
+    with pytest.raises(cloud_first.ConfigurationError, match="not empty"):
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: Regex pattern did not match.
+E    Regex: 'not empty'
+E    Input: 'The first-deployment migration revision changed; review the candidate.'
+============================== warnings summary ===============================
+tests/test_aca_first_deployment.py::test_first_migration_creates_current_schema_and_refuses_a_second_run
+tests/test_aca_first_deployment.py::test_first_migration_refuses_existing_tables_before_alembic
+tests/test_aca_first_deployment.py::test_first_migration_refuses_existing_views_before_alembic
+  C:\source\copilot_sandbox-native-local-development\.venv\Lib\site-packages\alembic\config.py:604: DeprecationWarning: No path_separator found in configuration; falling back to legacy splitting on spaces, commas, and colons for prepend_sys_path.  Consider adding path_separator=os to Alembic config.
+    util.warn_deprecated(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_aca_first_deployment.py::test_first_migration_creates_current_schema_and_refuses_a_second_run
+FAILED tests/test_aca_first_deployment.py::test_first_migration_refuses_existing_tables_before_alembic
+FAILED tests/test_aca_first_deployment.py::test_first_migration_refuses_existing_views_before_alembic
+3 failed, 119 deselected, 3 warnings in 2.54s

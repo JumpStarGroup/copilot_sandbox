@@ -1,0 +1,28 @@
+127.0.0.1 - - [06/Dec/2026 12:20:55] GET /api/health 200
+
+  [32m[1mVITE[22m v6.4.6[39m  [2mready in [0m[1m546[22m[2m[0m ms[22m
+
+  [32m➜[39m  [1mLocal[22m:   [36mhttp://127.0.0.1:[1m64895[22m/[39m
+127.0.0.1 - - [06/Dec/2026 12:20:56] GET /api/health 200
+127.0.0.1 - - [06/Dec/2026 12:20:56] GET /api/auth/github 302
+127.0.0.1 - - [06/Dec/2026 12:20:58] GET /api/v1/me 200
+127.0.0.1 - - [06/Dec/2026 12:20:58] GET /api/health 200
+127.0.0.1 - - [06/Dec/2026 12:20:58] GET /api/health 200
+127.0.0.1 - - [06/Dec/2026 12:20:58] GET /api/v1/requests 401
+Native portal ready: http://127.0.0.1:64895 (Ctrl+C stops owned services)
+Approval-only mode: PAT and Azure worker are disabled, including inherited settings.
+127.0.0.1 - - [06/Dec/2026 12:20:59] POST /api/v1/requests 403
+127.0.0.1 - - [06/Dec/2026 12:20:59] POST /api/v1/requests 201
+127.0.0.1 - - [06/Dec/2026 12:20:59] POST /api/v1/admin/requests/3/decision 403
+127.0.0.1 - - [06/Dec/2026 12:20:59] POST /api/v1/admin/requests/3/decision 200
+127.0.0.1 - - [06/Dec/2026 12:20:59] GET /api/v1/resources/c4ffe4d7-2821-4f11-b730-69a532769b7a 200
+127.0.0.1 - - [06/Dec/2026 12:20:59] POST /api/v1/resources/c4ffe4d7-2821-4f11-b730-69a532769b7a/pat 503
+127.0.0.1 - - [06/Dec/2026 12:20:59] POST /api/auth/logout 200
+127.0.0.1 - - [06/Dec/2026 12:20:59] GET /api/v1/me 401
+Traceback (most recent call last):
+  File "C:\Users\junqianz\.copilot\session-state\fc080202-3e5a-4e4c-b977-885726589549\files\native_mysql_check.py", line 269, in <module>
+    raise SystemExit(main())
+                     ^^^^^^
+  File "C:\Users\junqianz\.copilot\session-state\fc080202-3e5a-4e4c-b977-885726589549\files\native_mysql_check.py", line 250, in main
+    raise RuntimeError("MySQL TCP listener remains after the owned process stopped")
+RuntimeError: MySQL TCP listener remains after the owned process stopped

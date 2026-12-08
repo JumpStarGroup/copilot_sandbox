@@ -28,6 +28,8 @@ from backend.service import (
     enqueue_resource_operation,
     reconcile_created_resource,
     refresh_resource_status,
+    reserve_pat_update,
+    finish_pat_update_submission,
     retry_resource,
     submit_request,
 )
@@ -154,6 +156,103 @@ def make_due(engine, resource_id):
         db.commit()
 
 
+@pytest.fixture
+def renewal_resource(engine, queued_resource):
+    resource_id, owner_id = queued_resource
+    with Session(engine) as db:
+        resource = resource_one(db, resource_id)
+        resource.azure_sandbox_id = "sandbox-original"
+        resource.pat_credential_name = "credential-original"
+        resource.pat_activated_at = utcnow()
+        resource.device_auth_status = "pat_ready"
+        resource.provisioning_status = "completed"
+        resource.lifecycle_status = "running"
+        resource.operation_type = None
+        db.commit()
+        resource = reserve_pat_update(db, user_one(db, owner_id), resource_id)
+        finish_pat_update_submission(db, resource_id, resource.operation_id, outcome="accepted")
+    return resource_id
+
+
+class RenewalWorkerAzure(FakeAzure):
+    def __init__(self, *, state="Running", probe_error=None):
+        super().__init__()
+        self.state, self.probe_error = state, probe_error
+        self.credential_state = "Ready"
+
+    def get_credential_state(self, name):
+        self.calls.append(("credential_get", name))
+        return self.credential_state
+
+    def execute_command(self, sandbox_id, **kwargs):
+        self.calls.append(("execute", sandbox_id))
+        assert kwargs["command"] == "python3"
+        if self.probe_error:
+            raise self.probe_error
+        return {"exitCode": 0, "stdout": "copilot-model-list=passed\n"}
+
+
+@pytest.mark.parametrize("state", ["Running", "Stopped"])
+def test_pat_renewal_worker_preserves_original_and_checks_models(engine, renewal_resource, state):
+    azure = RenewalWorkerAzure(state=state)
+    worker = SandboxWorker(engine, azure, disk_name="unused", worker_id="renewal")
+    for _ in range(6):
+        make_due(engine, renewal_resource)
+        if not worker.run_once():
+            break
+    with Session(engine) as db:
+        resource = resource_one(db, renewal_resource)
+        assert resource.pat_update_status == "applied" and resource.pat_updated_at is not None
+        assert resource.pat_verification_status == "passed" and resource.pat_verified_at is not None
+        assert resource.azure_sandbox_id == "sandbox-original" and resource.pat_credential_name == "credential-original"
+        assert resource.lifecycle_status == "running" and resource.operation_type is None
+        assert resource.readiness_status == "manual_verification_required"
+    assert len([c for c in azure.calls if c[0] == "resume"]) == (1 if state == "Stopped" else 0)
+    assert len([c for c in azure.calls if c[0] == "execute"]) == 1
+    assert not any(c[0] in ("create", "delete", "stop") for c in azure.calls)
+
+
+@pytest.mark.parametrize("error, verification", [
+    (AzureSandboxCommandError(31), "failed"),
+    (AzureSandboxCommandError(33), "failed"),
+    (AmbiguousOperationError("private diagnostic"), "unknown"),
+])
+def test_pat_renewal_model_failure_never_erases_applied_credential(engine, renewal_resource, error, verification):
+    azure = RenewalWorkerAzure(probe_error=error)
+    worker = SandboxWorker(engine, azure, disk_name="unused", worker_id="renewal")
+    for _ in range(3):
+        assert worker.run_once()
+    assert not worker.run_once()
+    with Session(engine) as db:
+        resource = resource_one(db, renewal_resource)
+        assert resource.pat_update_status == "applied"
+        assert resource.pat_verification_status == verification and resource.pat_verified_at is None
+        assert resource.lifecycle_status == "running" and resource.provisioning_status == "completed"
+        assert resource.readiness_status != "ready"
+    assert not any(c[0] in ("resume", "create", "stop", "delete") for c in azure.calls)
+
+
+def test_pat_renewal_creating_waits_and_interrupted_put_never_repeats(engine, renewal_resource):
+    azure = RenewalWorkerAzure()
+    azure.credential_state = "Creating"
+    worker = SandboxWorker(engine, azure, disk_name="unused", worker_id="renewal")
+    assert worker.run_once()
+    assert not worker.run_once()
+    with Session(engine) as db:
+        resource = resource_one(db, renewal_resource)
+        assert resource.pat_update_status == "submitting"
+        resource.operation_stage = "pat_update_credential_in_flight"
+        resource.next_attempt_at = utcnow()
+        db.commit()
+    assert worker.run_once()
+    assert not worker.run_once()
+    assert azure.calls == [("credential_get", "credential-original")]
+    with Session(engine) as db:
+        resource = resource_one(db, renewal_resource)
+        assert resource.pat_update_status == "unknown"
+        assert resource.provisioning_status == "needs_reconciliation" and resource.lifecycle_status == "running"
+
+
 def test_activation_without_both_drivers_never_creates_cloud_resource(engine, activation_resource):
     resource_id, _ = activation_resource
     azure = FakeAzure()
@@ -194,6 +293,8 @@ def test_pat_activation_creates_referenced_sandbox_and_starts_host(engine, activ
     )
     assert worker.run_once()
     assert worker.run_once()
+    with Session(engine) as db:
+        assert resource_one(db, resource_id).pat_activated_at is None
     assert worker.run_once()
     assert not worker.run_once()
     assert azure.calls[0] == ("credential", "pat-one")
@@ -211,6 +312,7 @@ def test_pat_activation_creates_referenced_sandbox_and_starts_host(engine, activ
         assert resource.provisioning_status == "completed"
         assert resource.device_auth_status == "pat_ready"
         assert resource.readiness_status == "manual_verification_required"
+        assert resource.pat_activated_at is not None
 
 
 @pytest.mark.parametrize(
