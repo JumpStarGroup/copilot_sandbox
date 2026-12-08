@@ -8,6 +8,7 @@ Sandbox ID 展示／复制及新建 Labels 按 [双向关联技术设计](docs/d
 
 - [原生本地整站开发](#native-local-start)：本机 Python、Vite 和 MySQL，不依赖 Docker。
 - [本机 HTTP PoC 启动](#local-http-start)：在本机运行网站。
+- [本机容器更新与数据库迁移](docs/development/local-container-update.md)：使用标准 Compose 命令构建、备份、迁移和重建，不新增更新脚本。
 - [新 Azure 环境首次部署](#aca-new-environment)：统一入口，手动分阶段运行 Azure CLI，不依赖 GitHub Actions。
 - [原 PoC 部署与诊断记录](#aca-prerequisites)：仅针对原资源；已有环境不要重跑首发。
 - [Azure 只读权限检查](#azure-readonly-check)：仅检查 Sandbox Group 数据面，不是部署流程。
@@ -194,6 +195,20 @@ PAT 默认关闭。将 `.env` 中 `PAT_ACTIVATION_AVAILABLE=true` 后正常启�
 本机编排文件为 `compose.local-http.yaml`，已包含常驻 worker；不再需要另叠 PAT 文件来开启激活。
 根目录 HTTPS Compose 和 ACA 部署仍是独立的显式部署路径，不由 `RUN_MODE` 自动选择。
 MySQL 容器使用 named volume 持久化，不要为修复 schema 问题执行 `docker compose down -v`。
+
+已有项目的 MySQL 正常运行、数据库 schema 已与当前源码一致时，可以直接使用标准 Compose
+命令构建并更新应用；以下命令在 Linux Bash 和 Windows CMD 中通用，不要求 PowerShell。
+项目名为 `copilot_sandbox`，执行前核对 Docker 目标、项目和容器配置：
+
+```sh
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml up -d --build --no-deps --wait --wait-timeout 180 api worker web
+```
+
+**有新数据库迁移时，不能只执行上述命令。** 先构建新镜像，停止所有使用该库的应用和 worker，
+备份后使用新 API 镜像运行 `alembic upgrade head`，再重建应用并验证健康；
+完整步骤见[本机容器更新与数据库迁移](docs/development/local-container-update.md)。
+直接 Compose 不按 `RUN_MODE` 分流，终端同名变量仍可覆盖配置文件，不具备 Python 启动器的环境隔离。
+原生模式继续使用既有显式迁移和启动入口，不新增 `update` 命令。
 
 Sandbox 创建明确失败且既有 PAT 凭据仍为 `Ready` 时，所有者可在核对 Azure 中是否已有对应 Sandbox 后使用同一凭据重试，无须再次提交 PAT。请求结果不确定时必须先对账，平台不会自动重试。新产生的创建错误会区分配置、Azure 身份和 HTTP 状态码；不记录 Azure 原始响应内容，旧错误不会自动补全诊断信息。
 
