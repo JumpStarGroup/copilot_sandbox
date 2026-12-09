@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from backend.app import create_app
 from backend.database import database_connect_args, require_current_schema
-from backend.models import Base, SandboxResource, User
+from backend.models import Base, SandboxResource, User, WechatBinding, WechatInstance, WechatLoginAttempt
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -99,6 +99,95 @@ def test_unmigrated_database_is_not_accepted(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'unmigrated.db'}")
     with pytest.raises(RuntimeError, match="schema is not current"):
         require_current_schema(engine, attempts=1)
+    engine.dispose()
+
+
+@pytest.mark.parametrize("database", ("sqlite", "mysql"))
+def test_wechat_migration_uses_general_initialization_evidence_and_guards_reservations(tmp_path, monkeypatch, database):
+    url = (mysql_migration_url("MYSQL_WECHAT_TEST_DATABASE_URL") if database == "mysql"
+           else f"sqlite:///{tmp_path / 'wechat-migration.db'}")
+    monkeypatch.setenv("DATABASE_URL", url)
+    config = Config(str(ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / "migrations"))
+    command.upgrade(config, "0005_pat_renewal")
+    engine = create_engine(url)
+    metadata = MetaData()
+    users = Table("users", metadata, autoload_with=engine)
+    requests = Table("sandbox_requests", metadata, autoload_with=engine)
+    resources = Table("sandbox_resources", metadata, autoload_with=engine)
+    events = Table("audit_events", metadata, autoload_with=engine)
+    now = datetime.now(timezone.utc)
+    with engine.begin() as connection:
+        connection.execute(users.insert().values(
+            id=1, github_id=987, login="owner", session_version=0, copilot_auth_status="not_verified",
+            created_at=now, updated_at=now,
+        ))
+        for index in range(1, 5):
+            connection.execute(requests.insert().values(
+                id=index, user_id=1, sandbox_type="vscode" if index == 3 else "copilot",
+                purpose="synthetic", status="approved", environment_name=f"wechat-{index}",
+                created_at=now, updated_at=now,
+            ))
+            connection.execute(resources.insert().values(
+                id=f"wechat-{index}", request_id=index, owner_user_id=1, environment_name=f"wechat-{index}",
+                provisioning_status="completed", lifecycle_status="stopped", readiness_status="not_checked",
+                attempt_count=0, device_auth_status="legacy", pat_update_status="not_started",
+                pat_verification_status="not_run", azure_sandbox_id=f"azure-{index}" if index != 4 else None,
+                created_at=now, updated_at=now,
+            ))
+            if index != 2:
+                connection.execute(events.insert().values(
+                    target_type="resource", target_id=f"wechat-{index}",
+                    action="host_initialization_finished", reason="", created_at=now,
+                ))
+    command.upgrade(config, "0006_wechat_acp")
+    instances = Table("wechat_instances", metadata, autoload_with=engine)
+    bindings = Table("wechat_bindings", metadata, autoload_with=engine)
+    with engine.begin() as connection:
+        connection.execute(instances.insert().values(
+            id="retained", resource_id="wechat-1", azure_sandbox_id="azure-1", created_by=1,
+            instance_name="Reserved", name_key="reserved", runtime_instance="wc" + "1" * 32,
+            create_key="synthetic-key", request_digest="1" * 64, remote_operation_id="synthetic-operation",
+            onboarding_deadline=now, stage="start_dispatched", task_generation=0, attempt_count=0,
+            login_status="waiting", process_status="not_observed", qr_generation=1,
+            outcome_status="accepted", runtime_release_id="wechat-v1-synthetic",
+            qr_ciphertext="old-encrypted-data", qr_valid_until=now, created_at=now, updated_at=now,
+        ))
+        connection.execute(bindings.insert().values(
+            id="retained", resource_id="wechat-1", instance_id="retained", slot=1, created_at=now,
+        ))
+    with pytest.raises(RuntimeError, match="Drain or reconcile"):
+        command.upgrade(config, "head")
+    assert "current_attempt_id" not in {c["name"] for c in inspect(engine).get_columns("wechat_instances")}
+    confirmed = now.replace(microsecond=0)
+    with engine.begin() as connection:
+        connection.execute(instances.update().values(
+            stage="login_confirmed", login_status="confirmed", login_confirmed_at=confirmed,
+        ))
+    command.upgrade(config, "head")
+    with Session(engine) as session:
+        for index in range(1, 5):
+            resource = session.get(SandboxResource, f"wechat-{index}")
+            assert (resource.copilot_initialized_at is not None) is (index == 1)
+            assert resource.lifecycle_status == "stopped" and resource.pat_activated_at is None
+        item = session.get(WechatInstance, "retained")
+        assert item.current_attempt_id is None and item.qr_ciphertext is None and item.qr_valid_until is None
+        assert item.login_confirmed_at == confirmed.replace(tzinfo=None) and item.stage == "login_confirmed"
+        assert item.remote_operation_id == "synthetic-operation" and item.runtime_release_id == "wechat-v1-synthetic"
+        assert session.get(WechatBinding, "retained").slot == 1
+        session.add(WechatLoginAttempt(id="candidate", instance_id=item.id, release_id="wechat-v2-synthetic",
+                                      stage="queued", onboarding_deadline=now, created_at=now))
+        session.commit()
+    with pytest.raises(RuntimeError, match="login attempts exist"):
+        command.downgrade(config, "0006_wechat_acp")
+    with Session(engine) as session:
+        session.delete(session.get(WechatLoginAttempt, "candidate"))
+        session.commit()
+    with pytest.raises(RuntimeError, match="reservations exist"):
+        command.downgrade(config, "0005_pat_renewal")
+    with engine.connect() as connection:
+        assert connection.scalar(resources.select().with_only_columns(resources.c.id).where(resources.c.id == "wechat-1"))
+        assert "wechat_instances" in inspect(connection).get_table_names()
     engine.dispose()
 
 

@@ -19,6 +19,50 @@ Sandbox ID 展示／复制及新建 Labels 按 [双向关联技术设计](docs/d
 
 **默认不启用真实激活**：Device Flow 正式门禁保持关闭；PAT 路径通过独立的 `PAT_ACTIVATION_AVAILABLE` 开关控制，默认为 `false`。平台已实测用新申请完成 PAT 提交、Sandbox 创建、CLI 自动升级、host 启动和客户端新建会话；凭据来源、隔离和恢复可靠性仍未验证，不得用于生产。此前一次恢复后重启 host 才恢复连接，另一次则无需重启。详情与限制见 [测试记录](docs/aca-copilot-sandbox-test-2026-11-22.md)。不要通过修改数据库绕过限制。
 
+### 微信Claw绑定（默认关闭，尚未通过真实环境验收）
+
+已完成 Copilot host 初始化的所有者可在“我的 Sandbox”直接打开“维护微信Claw”。
+新增要求已知 Running，不额外要求当前 Copilot 授权有效；实际 ACP 认证失败单独报告。
+二维码由页面本地编码；后台收到 `wechat-acp` 的登录成功事件并核验本轮凭据后，才显示“已绑定（登录已确认）”。
+这不代表消息收发可用。平台不抓取或上传 daemon 原始日志。
+二维码仅接受明确允许的微信 HTTPS 域名，包括微信接口当前返回的 `liteapp.weixin.qq.com`。
+默认实例名取 Env 名称，将首个独立的 `sandbox_env` 片段（不区分大小写）替换为 `wechat_acp`，支持修改。
+同一 Sandbox 本期一个有效记录，名称不区分大小写且永久占用；工作目录为 Sandbox 内的 `/<实例名>`。
+
+wechat-acp 运行在所属 Sandbox 的独立 systemd 后台单元，不属于网站/API/worker 进程，
+关闭网页不会结束它。沿用 Memory 暂停策略，依赖快照恢复原 bridge 与 ACP 进程，
+不要求进程重启后重新加载 ACP 会话，也不增加保活、自动唤醒或冷启动重登；
+**真实 Memory 暂停恢复后进程、认证和续聊尚须验证，不能据本机测试保证可用**。
+微信长轮询可能影响空闲暂停并产生费用。“移除”仅删除平台记录，不停止进程、不撤销微信访问，
+不删除凭据，也不释放名称；移除后原微信可能仍可访问，恢复 Memory 后亦然。
+
+弹窗按实际状态显示准备运行环境、获取二维码、扫码确认和绑定成功；成功指微信登录已确认，不代表 Copilot 收发已验证。
+建议等待二维码出现并在微信内扫码确认。如需暂时关闭，可从同一 Sandbox 的「维护微信Claw」查看原任务和仍有效的二维码。
+关闭弹窗不取消已受理的任务，也不暂停登录计时。单张二维码在页面最多展示 60 秒，不代表微信给该码的实际有效期；隐藏后后台仍继续等待换码或确认，单轮最多五分钟。
+只有确认该轮超时、
+远端进程已退出且没有登录凭据时，才可在同一绑定上手动重新获取二维码；安装失败或结果未知不会自动重登。
+
+启用前须另行获准、备份、排空在途微信任务，显式迁移至 `0007_wechat_attempts` 或更新版本，再更新匹配的 API/worker/web。
+API 和 worker 共享独立 Fernet Secret `WECHAT_QR_KEY`，不得复用其他签名/设备授权密钥；
+`WECHAT_BINDING_AVAILABLE=false` 为默认值，审批模式不得新增。原生和 Compose 共用这些字段；
+已有 ACA 环境需通过获准的更新流程向 API/worker 注入同名环境变量及 Secret，**不要重跑首次部署**。
+平台镜像无需安装 Node，首次新增由 Sandbox 有界后台 setup 准备固定运行时。
+
+当前候选锁定 npm 发布包 `wechat-acp@0.10.0` 和生产依赖，使用目标已有且兼容的 Node.js/npm
+以 Sandbox root 身份执行 `npm ci --omit=dev --ignore-scripts`，使用 `/root` 的 npm 用户配置和
+经校验的 `NODE_EXTRA_CA_CERTS`，不关闭 TLS 验证。不下载源码、不编译、不全局安装。
+root 安装和运行可访问 Sandbox 内的全部文件和凭据，仅适用于已接受该权限风险的 Sandbox。
+使用目标现有 Copilot CLI，不限制其精确版本，不使用 `npx latest`，也不自动升级原 CLI。
+CLI 的 ACP 参数及真实 Memory 续聊仍须验证；不限制版本不代表所有版本兼容。
+当前认证适配器仅实现可核验的 PAT systemd host profile；Device Flow/legacy 等路径不安全猜测，
+明确返回不兼容。二维码域名允许清单、扫码身份与消息 sender 的对应、固定运行时 Linux 安装、
+ACP 认证、执行不唤醒、真实双实例收发及 Memory 恢复均是实际开启前的门槛，尚未完成。
+上游自动允许 ACP 权限，可能具有 Sandbox root/文件/网络能力，不能当作受限聊天机器人。
+
+实现与验证边界见[开发记录](docs/development/dev-wechat-acp-integration.md)，
+风险及真实环境条件见[批准设计](docs/design/design-wechat-acp-integration.md)。
+保留占用台账；台账非空时迁移拒绝降级，回退网站不会撤销远端微信登录。
+
 ### PAT 路径（隔离 PoC）
 
 激活弹窗的 PAT 输入框下方提供 [创建细粒度 PAT](https://github.com/settings/personal-access-tokens/new) 和 [GitHub 操作说明](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli#authenticating-with-a-personal-access-token)。资源所有者请选择与申请相同的 GitHub 个人账号，并添加 `Copilot Requests` 账号权限。

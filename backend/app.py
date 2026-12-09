@@ -18,7 +18,12 @@ from .azure_sandboxes import AmbiguousOperationError, AzureSandboxError, create_
 from .database import database_connect_args, require_current_schema
 from .configuration import normalize_settings
 from .device_codes import DeviceCodeCipher, DeviceCodeError
-from .models import AuditEntry, SandboxRequest, SandboxResource, User
+from .models import AuditEntry, SandboxRequest, SandboxResource, User, WechatBinding, WechatInstance, utcnow
+from .wechat_codes import WechatCodeError, WechatQrCipher, aware
+from .wechat_service import (
+    WechatError, add_block_reason, binding_count, create_binding, find_instance, initialized,
+    instance_result, login_capabilities, reconcile_binding, remove_binding, retry_login, serialize_instance,
+)
 from .service import (
     ADMIN_STATUS_ORDER,
     ConflictError,
@@ -69,6 +74,8 @@ def create_app(config=None):
         ACTIVATION_AVAILABLE=False,
         PAT_ACTIVATION_AVAILABLE=settings["PAT_ACTIVATION_AVAILABLE"] == "true",
         PAT_RENEWAL_AVAILABLE=settings["PAT_RENEWAL_AVAILABLE"] == "true",
+        WECHAT_BINDING_AVAILABLE=settings["WECHAT_BINDING_AVAILABLE"] == "true",
+        WECHAT_QR_KEY=settings.get("WECHAT_QR_KEY"),
         REQUIRE_MIGRATED_DB=True,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
@@ -83,6 +90,17 @@ def create_app(config=None):
         )
     except DeviceCodeError:
         raise RuntimeError("DEVICE_CODE_KEY is invalid.") from None
+    try:
+        qr_key = app.config["WECHAT_QR_KEY"]
+        app.extensions["wechat_qr_cipher"] = WechatQrCipher(qr_key) if qr_key else None
+    except WechatCodeError:
+        raise RuntimeError("WECHAT_QR_KEY is invalid.") from None
+    if app.config["WECHAT_BINDING_AVAILABLE"] and (
+        app.extensions["wechat_qr_cipher"] is None or app.config["APPROVAL_ONLY"]
+    ):
+        raise RuntimeError("WeChat binding requires WECHAT_QR_KEY outside approval-only mode.")
+    if qr_key and qr_key in (app.config[key] for key in ("SECRET_KEY", "JWT_SECRET", "DEVICE_CODE_KEY")):
+        raise RuntimeError("WECHAT_QR_KEY must be independent of other secrets.")
     for key in ("SECRET_KEY", "JWT_SECRET"):
         if not app.config[key] or len(app.config[key]) < 32:
             raise RuntimeError(f"{key} must contain at least 32 characters.")
@@ -160,6 +178,11 @@ def create_app(config=None):
             response.vary.add("Cookie")
             if request.path.startswith("/api/v1/resources/") and request.path.endswith("/activation"):
                 response.headers["Pragma"] = "no-cache"
+        if request.path.startswith("/api/v1/resources/") and "/wechat-" in request.path:
+            response.headers["Cache-Control"] = "no-store, private"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.vary.add("Cookie")
         return response
 
     def is_admin(user):
@@ -216,6 +239,8 @@ def create_app(config=None):
 
     @app.errorhandler(ServiceError)
     def handle_service_error(error):
+        if isinstance(error, WechatError):
+            return jsonify(error=error.code, message=str(error)), error.status
         if isinstance(error, NotFoundError):
             return jsonify(error="not_found"), 404
         if isinstance(error, ForbiddenError):
@@ -262,6 +287,10 @@ def create_app(config=None):
             if projection:
                 result.update(projection)
         return result
+
+    def wechat_available():
+            return bool(app.config["WECHAT_BINDING_AVAILABLE"] and not app.config["APPROVAL_ONLY"]
+                        and app.extensions["wechat_qr_cipher"] is not None)
 
     def serialize_resource(item, admin=False, now=None, projection=None):
         authorization_valid = has_resource_authorization(item, now)
@@ -362,6 +391,13 @@ def create_app(config=None):
             result["failed_operation_type"] = item.failed_operation_type
         if projection:
             result.update(projection)
+        if item.owner_user_id == g.user.id:
+            count = binding_count(db(), item.id)
+            reason = add_block_reason(item, count, wechat_available())
+            result.update(
+                activation_completed=initialized(item), can_manage_wechat=initialized(item) or count > 0,
+                can_add_wechat=reason is None, wechat_add_block_reason=reason, wechat_binding_count=count,
+            )
         return result
 
     def admin_query_parameters(fields, ids=(), extra=()):
@@ -462,6 +498,121 @@ def create_app(config=None):
         if item is None or item.owner_user_id != g.user.id:
             raise NotFoundError("Resource not found.")
         return item
+
+    def wechat_endpoint(func):
+        protected = authenticated()(func)
+
+        @wraps(func)
+        def wrapped(*args, **kwargs):
+            try:
+                return protected(*args, **kwargs)
+            except SQLAlchemyError:
+                db().rollback()
+                app.logger.error("WeChat database operation failed; outcome must be checked before retrying")
+                return jsonify(error="status_unavailable"), 503
+        return wrapped
+
+    def wechat_items(resource):
+        items = db().scalars(select(WechatInstance).join(
+            WechatBinding, WechatBinding.instance_id == WechatInstance.id,
+        ).where(WechatBinding.resource_id == resource.id).order_by(WechatInstance.created_at)).all()
+        return items
+
+    @app.get("/api/v1/resources/<resource_id>/wechat-bindings")
+    @wechat_endpoint
+    def wechat_list(resource_id):
+        resource = owned_resource(resource_id)
+        items = wechat_items(resource)
+        available = wechat_available()
+        reason = add_block_reason(resource, len(items), available)
+        return jsonify(items=[serialize_instance(item, login_capabilities(db(), resource, item, available))
+                              for item in items], can_add=reason is None,
+                       add_block_reason=reason, removed_access_warning=True)
+
+    @app.post("/api/v1/resources/<resource_id>/wechat-bindings")
+    @wechat_endpoint
+    def wechat_create(resource_id):
+        resource = owned_resource(resource_id)
+        item = create_binding(db(), resource, g.user.id, request.get_json(silent=True),
+                              request.headers.get("Idempotency-Key", ""), available=wechat_available())
+        return jsonify(instance_result(item)), 202
+
+    @app.get("/api/v1/resources/<resource_id>/wechat-binding-requests/<create_key>")
+    @wechat_endpoint
+    def wechat_request_result(resource_id, create_key):
+        owned_resource(resource_id)
+        item = db().scalar(select(WechatInstance).where(
+            WechatInstance.resource_id == resource_id, WechatInstance.create_key == create_key,
+        ))
+        if item is None:
+            raise NotFoundError("Request not found.")
+        return jsonify(instance_result(item))
+
+    @app.get("/api/v1/resources/<resource_id>/wechat-bindings/<binding_id>")
+    @wechat_endpoint
+    def wechat_detail(resource_id, binding_id):
+        resource = owned_resource(resource_id)
+        item = find_instance(db(), resource_id, binding_id)
+        return jsonify(serialize_instance(item, login_capabilities(db(), resource, item, wechat_available())))
+
+    @app.get("/api/v1/resources/<resource_id>/wechat-bindings/<binding_id>/login")
+    @wechat_endpoint
+    def wechat_login(resource_id, binding_id):
+        resource = owned_resource(resource_id)
+        item = find_instance(db(), resource_id, binding_id)
+        result = {
+            "login_status": item.login_status, "qr_generation": item.qr_generation,
+            "outcome_status": item.outcome_status,
+            "login_deadline": aware(item.login_deadline).isoformat() if item.login_deadline else None,
+            "observed_at": aware(item.last_observed_at).isoformat() if item.last_observed_at else None,
+            **login_capabilities(db(), resource, item, wechat_available()),
+        }
+        now = utcnow()
+        if item.qr_ciphertext and (
+            item.login_status != "waiting" or not item.qr_valid_until
+            or aware(item.qr_valid_until) <= now or resource.lifecycle_status != "running"
+        ):
+            # Retire only the exact observed QR, not a newer publication from the worker.
+            db().query(WechatInstance).filter_by(id=item.id, current_attempt_id=item.current_attempt_id,
+                                                qr_generation=item.qr_generation,
+                                                qr_ciphertext=item.qr_ciphertext).update(
+                {"qr_ciphertext": None, "qr_valid_until": None}, synchronize_session=False)
+            db().commit()
+        elif item.qr_ciphertext:
+            cipher = app.extensions["wechat_qr_cipher"]
+            if cipher is None:
+                return jsonify(error="qr_unavailable"), 503
+            try:
+                result["qr_payload"] = cipher.decrypt(
+                    item.qr_ciphertext, item.resource_id, item.id, item.current_attempt_id,
+                    item.qr_generation, item.qr_valid_until, now,
+                )
+            except WechatCodeError:
+                app.logger.warning("WeChat QR could not be decrypted for the requested binding")
+                return jsonify(error="qr_unavailable"), 503
+            result["valid_until"] = aware(item.qr_valid_until).isoformat()
+        return jsonify(result)
+
+    @app.post("/api/v1/resources/<resource_id>/wechat-bindings/<binding_id>/login-retries")
+    @wechat_endpoint
+    def wechat_retry_login(resource_id, binding_id):
+        resource = owned_resource(resource_id)
+        attempt = retry_login(db(), resource, binding_id, g.user.id, request.get_json(silent=True),
+                              request.headers.get("Idempotency-Key", ""), available=wechat_available())
+        return jsonify(attempt_id=attempt.id, state=attempt.stage), 202
+
+    @app.delete("/api/v1/resources/<resource_id>/wechat-bindings/<binding_id>")
+    @wechat_endpoint
+    def wechat_remove(resource_id, binding_id):
+        resource = owned_resource(resource_id)
+        return jsonify(remove_binding(db(), resource, binding_id, g.user.id, request.get_json(silent=True)))
+
+    @app.post("/api/v1/resources/<resource_id>/wechat-bindings/<binding_id>/reconcile")
+    @wechat_endpoint
+    def wechat_reconcile(resource_id, binding_id):
+        resource = owned_resource(resource_id)
+        reconcile_binding(db(), resource, binding_id)
+        return jsonify(outcome="accepted"), 202
 
     @app.get("/api/health")
     def health():

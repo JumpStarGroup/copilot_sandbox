@@ -34,6 +34,8 @@ from .device_flow import DeviceFlowDriver, DeviceFlowError, DeviceFlowStatus, MA
 from .models import SandboxResource, User, utcnow
 from .sandbox_host import check_copilot_model_list, start_pat_host
 from .service import audit, has_valid_authorization, is_valid_environment_name, resource_authorization_is_valid
+from .wechat_codes import WechatCodeError, WechatQrCipher
+from .wechat_worker import WechatWorker
 
 
 LOG = logging.getLogger(__name__)
@@ -83,6 +85,7 @@ def claim_next(session: Session, *, worker_id: str, lease_seconds: int) -> Claim
         select(SandboxResource.id, SandboxResource.operation_id, SandboxResource.operation_type)
         .where(
             SandboxResource.operation_type.is_not(None),
+            ~SandboxResource.operation_type.like("wechat_%"),
             SandboxResource.operation_id.is_not(None),
             processable,
             available,
@@ -136,6 +139,8 @@ class SandboxWorker:
         memory: str | None = None,
         auto_suspend_seconds: int = 1800,
         diagnostic_resource_id: str | None = None,
+        wechat_cipher: WechatQrCipher | None = None,
+        wechat_available: bool = False,
     ):
         if (
             not disk_name or not worker_id or lease_seconds < 90
@@ -156,12 +161,16 @@ class SandboxWorker:
         self.memory = memory or None
         self.auto_suspend_seconds = auto_suspend_seconds
         self.diagnostic_resource_id = str(UUID(diagnostic_resource_id)) if diagnostic_resource_id else None
+        self.wechat_worker = WechatWorker(
+            engine, client, worker_id=worker_id, cipher=wechat_cipher,
+            available=wechat_available, lease_seconds=lease_seconds,
+        )
 
     def run_once(self) -> bool:
         with Session(self.engine) as session:
             claim = claim_next(session, worker_id=self.worker_id, lease_seconds=self.lease_seconds)
         if claim is None:
-            return False
+            return self.wechat_worker.run_once()
         self._process(claim)
         return True
 
@@ -1040,6 +1049,7 @@ class SandboxWorker:
                      func.coalesce(SandboxResource.pat_activated_at, utcnow())),
                     else_=SandboxResource.pat_activated_at,
                 ),
+                "copilot_initialized_at": func.coalesce(SandboxResource.copilot_initialized_at, utcnow()),
             },
             action="host_initialization_finished",
         )
@@ -1231,6 +1241,14 @@ def main() -> None:
         code_cipher = DeviceCodeCipher(os.environ["DEVICE_CODE_KEY"]) if os.environ.get("DEVICE_CODE_KEY") else None
     except DeviceCodeError:
         raise SystemExit("DEVICE_CODE_KEY is invalid.") from None
+    try:
+        wechat_cipher = WechatQrCipher(settings["WECHAT_QR_KEY"]) if settings.get("WECHAT_QR_KEY") else None
+    except WechatCodeError:
+        raise SystemExit("WECHAT_QR_KEY is invalid.") from None
+    if settings.get("WECHAT_QR_KEY") and settings["WECHAT_QR_KEY"] == settings.get("DEVICE_CODE_KEY"):
+        raise SystemExit("WECHAT_QR_KEY must be independent of DEVICE_CODE_KEY.")
+    if settings["WECHAT_BINDING_AVAILABLE"] == "true" and wechat_cipher is None:
+        raise SystemExit("WECHAT_QR_KEY is required when WeChat binding is enabled.")
     worker = SandboxWorker(
         engine, client, disk_name=disk_name, worker_id=f"{socket.gethostname()}-{uuid4()}",
         pat_initializer=initialize_pat_host,
@@ -1240,6 +1258,8 @@ def main() -> None:
         memory=settings.get("AZURE_SANDBOX_MEMORY"),
         auto_suspend_seconds=idle_seconds,
         diagnostic_resource_id=os.environ.get("AZURE_CREATE_DIAGNOSTIC_RESOURCE_ID") or None,
+        wechat_cipher=wechat_cipher,
+        wechat_available=settings["WECHAT_BINDING_AVAILABLE"] == "true" and settings["APPROVAL_ONLY"] != "true",
     )
     failures = 0
     while True:
