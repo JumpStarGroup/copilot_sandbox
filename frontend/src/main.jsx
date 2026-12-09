@@ -8,6 +8,7 @@ import { ArrowRightOutlined, GithubOutlined, GlobalOutlined, LogoutOutlined } fr
 import { useTranslation } from "react-i18next";
 import "./i18n";
 import "./style.css";
+import WechatBindings from "./WechatBindings";
 
 const PAGE_SIZE = 20;
 const endpoints = {
@@ -160,6 +161,8 @@ function App() {
   const [activationConfirmed, setActivationConfirmed] = useState(false);
   const [pat, setPat] = useState("");
   const [patRenewal, setPatRenewal] = useState(null);
+  const [wechatResource, setWechatResource] = useState(null);
+  const wechatRequestKeys = React.useRef(new Map());
   const [patRenewalStatus, setPatRenewalStatus] = useState(null);
   const [patRenewalReadError, setPatRenewalReadError] = useState(null);
   const [patRenewalInput, setPatRenewalInput] = useState("");
@@ -190,6 +193,13 @@ function App() {
   const isAdminPage = adminPages.includes(page);
   const adminQuery = adminQueries[page] || {};
   const adminQueryKey = JSON.stringify([page, adminQuery]);
+
+  useEffect(() => {
+    if (!user) {
+      setWechatResource(null);
+      wechatRequestKeys.current.clear();
+    }
+  }, [user]);
 
   function clearAdminAccess(error) {
     adminSequence.current += 1;
@@ -1009,6 +1019,8 @@ function App() {
         const readyForConfirmation = idle && item.provisioning_status === "completed" &&
           item.lifecycle_status === "running" && item.readiness_status === "manual_verification_required";
         return <Space wrap>
+          {page === "resources" && item.can_manage_wechat &&
+            <Button onClick={() => setWechatResource(item)}>{t("wechat.title")}</Button>}
           {page === "resources" && item.pat_update_eligible &&
             <Button disabled={busy} onClick={() => openPatRenewal(item)}>{t("updatePat")}</Button>}
           {page === "resources" && typeof item.can_update_pat !== "boolean" &&
@@ -1271,6 +1283,9 @@ function App() {
           <Button type="primary" htmlType="submit" loading={busy}>{t("reconcileVerify")}</Button>
         </Form>
       </Modal>
+      {user && wechatResource && <WechatBindings key={wechatResource.id} resource={wechatResource}
+        csrf={user.csrf} api={apiWithTimeout} requestKeys={wechatRequestKeys.current}
+        onClose={() => setWechatResource(null)} />}
       <Modal title={t("patUpdateTitle")} open={!!patRenewal} onCancel={closePatRenewal} footer={null} destroyOnClose>
         {patRenewal && <Space direction="vertical" style={{ width: "100%" }}>
           <strong>{patRenewal.environment_name}</strong>

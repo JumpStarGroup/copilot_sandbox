@@ -10,7 +10,7 @@ import pytest
 from flask import Flask, jsonify
 
 from backend.configuration import (
-    ConfigurationError, component_environment, load_local_settings,
+    ConfigurationError, component_environment, load_local_settings, redact,
 )
 from scripts import native, start
 
@@ -81,6 +81,24 @@ def test_unified_config_uses_file_gates_without_expanding_or_inheriting_secrets(
     for component in (env, worker, migration):
         assert not {"DOCKER_CONTEXT", "DOCKER_HOST", "COMPOSE_PROJECT_NAME"} & component.keys()
     assert os.environ["APP_SECRET"] == "wrong-shared-secret"
+
+
+def test_wechat_key_is_independent_redacted_and_only_reaches_api_worker(native_file, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("WECHAT_QR_KEY", "not-from-config-file")
+    config = load_local_settings(ROOT, str(native_file(WECHAT_BINDING_AVAILABLE="true", WECHAT_QR_KEY=key)))
+    for role in ("api", "worker"):
+        environment = component_environment(config, role)
+        assert environment["WECHAT_QR_KEY"] == key
+        assert environment["WECHAT_BINDING_AVAILABLE"] == "true"
+    assert "WECHAT_QR_KEY" not in component_environment(config, "migration")
+    assert key not in redact(f"failure: {key}", config)
+    with pytest.raises(ConfigurationError, match="WECHAT_QR_KEY"):
+        load_local_settings(ROOT, str(native_file(WECHAT_BINDING_AVAILABLE="true")))
+    with pytest.raises(ConfigurationError, match="independent"):
+        load_local_settings(ROOT, str(native_file(WECHAT_BINDING_AVAILABLE="true", WECHAT_QR_KEY=key, DEVICE_CODE_KEY=key)))
 
 
 @pytest.mark.parametrize("url", [

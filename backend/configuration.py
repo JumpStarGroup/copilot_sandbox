@@ -17,12 +17,13 @@ AZURE_KEYS = {
 API_KEYS = DATABASE_KEYS | AZURE_KEYS | {
     "APP_SECRET", "JWT_SECRET", "DEVICE_CODE_KEY", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET",
     "ADMIN_GITHUB_LOGINS", "PUBLIC_BASE_URL", "COOKIE_SECURE", "APPROVAL_ONLY",
-    "PAT_ACTIVATION_AVAILABLE", "PAT_RENEWAL_AVAILABLE",
+    "PAT_ACTIVATION_AVAILABLE", "PAT_RENEWAL_AVAILABLE", "WECHAT_BINDING_AVAILABLE", "WECHAT_QR_KEY",
 }
 WORKER_KEYS = DATABASE_KEYS | AZURE_KEYS | {
     "DEVICE_CODE_KEY", "AZURE_SANDBOX_DISK_IMAGE", "AZURE_SANDBOX_DISK_IMAGE_PUBLIC",
     "AZURE_SANDBOX_CPU", "AZURE_SANDBOX_MEMORY", "AZURE_SANDBOX_IDLE_SECONDS",
     "AZURE_CREATE_DIAGNOSTIC_RESOURCE_ID",
+    "WECHAT_BINDING_AVAILABLE", "WECHAT_QR_KEY", "APPROVAL_ONLY",
 }
 LOCAL_KEYS = {
     "RUN_MODE", "WEB_PORT", "API_PORT", "MYSQL_DATABASE", "MYSQL_USER", "MYSQL_PASSWORD",
@@ -33,6 +34,7 @@ DEFAULTS = {
     "APPROVAL_ONLY": "false",
     "PAT_ACTIVATION_AVAILABLE": "false",
     "PAT_RENEWAL_AVAILABLE": "false",
+    "WECHAT_BINDING_AVAILABLE": "false",
     "DATABASE_TLS_REQUIRED": "false",
     "AZURE_AUTH_MODE": "client_secret",
     "AZURE_SANDBOX_DISK_IMAGE_PUBLIC": "true",
@@ -45,6 +47,7 @@ DEFAULTS = {
 BOOLEAN_KEYS = {
     "COOKIE_SECURE", "APPROVAL_ONLY", "PAT_ACTIVATION_AVAILABLE", "PAT_RENEWAL_AVAILABLE",
     "DATABASE_TLS_REQUIRED", "AZURE_SANDBOX_DISK_IMAGE_PUBLIC",
+    "WECHAT_BINDING_AVAILABLE",
 }
 
 
@@ -139,6 +142,15 @@ def load_local_settings(root, env_file=".env") -> dict[str, str]:
         raise ConfigurationError("APPROVAL_ONLY=true is not a complete platform mode.")
     if config["PAT_RENEWAL_AVAILABLE"] == "true" and config["PAT_ACTIVATION_AVAILABLE"] != "true":
         raise ConfigurationError("PAT_RENEWAL_AVAILABLE=true requires PAT_ACTIVATION_AVAILABLE=true.")
+    if config["WECHAT_BINDING_AVAILABLE"] == "true" or config.get("WECHAT_QR_KEY"):
+        from .wechat_codes import WechatCodeError, WechatQrCipher
+
+        try:
+            WechatQrCipher(config.get("WECHAT_QR_KEY", ""))
+        except WechatCodeError:
+            raise ConfigurationError("A valid independent WECHAT_QR_KEY is required.") from None
+        if config["WECHAT_QR_KEY"] in (config.get(key) for key in ("APP_SECRET", "JWT_SECRET", "DEVICE_CODE_KEY")):
+            raise ConfigurationError("WECHAT_QR_KEY must be independent of other secrets.")
     validate_azure(config)
     if config["API_PORT"] == config["WEB_PORT"]:
         raise ConfigurationError("API_PORT and WEB_PORT must differ.")
@@ -173,7 +185,7 @@ def base_environment() -> dict[str, str]:
         key: value for key, value in os.environ.items()
         if key not in CONFIG_KEYS
         and not key.startswith(("AZURE_", "GITHUB_", "MYSQL_", "DATABASE_", "PAT_", "VITE_", "FLASK_",
-                                "DEVICE_", "WORKER_", "COPILOT_NATIVE_", "COMPOSE_", "DOCKER_"))
+                                "DEVICE_", "WECHAT_", "WORKER_", "COPILOT_NATIVE_", "COMPOSE_", "DOCKER_"))
         and key != "GH_TOKEN"
     }
 
@@ -190,7 +202,7 @@ def redact(message, config: Mapping[str, str]) -> str:
     result = str(message)
     secrets = [config.get(key, "") for key in (
         "DATABASE_URL", "APP_SECRET", "JWT_SECRET", "GITHUB_CLIENT_SECRET", "AZURE_CLIENT_SECRET",
-        "MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD", "DEVICE_CODE_KEY",
+        "MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD", "DEVICE_CODE_KEY", "WECHAT_QR_KEY",
     )]
     if config.get("DATABASE_URL"):
         from sqlalchemy.engine import make_url
