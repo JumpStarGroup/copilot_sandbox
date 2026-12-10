@@ -630,6 +630,9 @@ def enqueue_resource_operation(
     if result.rowcount != 1:
         session.rollback()
         raise ConflictError("Resource is not in a state that permits this operation.")
+    if operation == "stop":
+        from .keepalive import invalidate_plan
+        invalidate_plan(session, resource_id)
     audit(session, actor.id, "resource", resource.id, operation, request_id=resource.request_id)
     session.commit()
     session.refresh(resource)
@@ -856,6 +859,8 @@ def delete_resource(session: Session, actor: User, resource_id: str) -> SandboxR
     if result.rowcount != 1:
         session.rollback()
         raise ConflictError("The resource operation has changed.")
+    from .keepalive import invalidate_plan
+    invalidate_plan(session, resource_id, disable=True)
     audit(session, actor.id, "resource", resource.id, "delete_requested", request_id=resource.request_id)
     session.commit()
     session.refresh(resource)

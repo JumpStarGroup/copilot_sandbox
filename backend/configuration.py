@@ -1,6 +1,7 @@
 """Shared configuration rules; local launch options are not application modes."""
 
 import os
+import warnings
 from collections.abc import Mapping
 
 
@@ -18,23 +19,29 @@ API_KEYS = DATABASE_KEYS | AZURE_KEYS | {
     "APP_SECRET", "JWT_SECRET", "DEVICE_CODE_KEY", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET",
     "ADMIN_GITHUB_LOGINS", "PUBLIC_BASE_URL", "COOKIE_SECURE", "APPROVAL_ONLY",
     "PAT_ACTIVATION_AVAILABLE", "PAT_RENEWAL_AVAILABLE", "WECHAT_BINDING_AVAILABLE", "WECHAT_QR_KEY",
+    "CONDITIONAL_KEEPALIVE_ENABLED",
 }
 WORKER_KEYS = DATABASE_KEYS | AZURE_KEYS | {
     "DEVICE_CODE_KEY", "AZURE_SANDBOX_DISK_IMAGE", "AZURE_SANDBOX_DISK_IMAGE_PUBLIC",
     "AZURE_SANDBOX_CPU", "AZURE_SANDBOX_MEMORY", "AZURE_SANDBOX_IDLE_SECONDS",
     "AZURE_CREATE_DIAGNOSTIC_RESOURCE_ID",
-    "WECHAT_BINDING_AVAILABLE", "WECHAT_QR_KEY", "APPROVAL_ONLY",
+    "WECHAT_BINDING_AVAILABLE", "WECHAT_QR_KEY", "APPROVAL_ONLY", "CONDITIONAL_KEEPALIVE_ENABLED",
 }
+KEEPALIVE_KEYS = DATABASE_KEYS | AZURE_KEYS | {"CONDITIONAL_KEEPALIVE_ENABLED"}
 LOCAL_KEYS = {
     "RUN_MODE", "WEB_PORT", "API_PORT", "MYSQL_DATABASE", "MYSQL_USER", "MYSQL_PASSWORD",
     "MYSQL_ROOT_PASSWORD", "WEB_BIND_ADDRESS", "WEB_HTTPS_PORT", "TLS_CERT_FILE", "TLS_KEY_FILE",
+    "KEEPALIVE_AZURE_AUTH_MODE", "KEEPALIVE_AZURE_TENANT_ID",
+    "KEEPALIVE_AZURE_CLIENT_ID", "KEEPALIVE_AZURE_CLIENT_SECRET",
+    "KEEPALIVE_AZURE_MANAGED_IDENTITY_CLIENT_ID",
 }
-CONFIG_KEYS = API_KEYS | WORKER_KEYS | LOCAL_KEYS
+CONFIG_KEYS = API_KEYS | WORKER_KEYS | KEEPALIVE_KEYS | LOCAL_KEYS
 DEFAULTS = {
     "APPROVAL_ONLY": "false",
     "PAT_ACTIVATION_AVAILABLE": "false",
     "PAT_RENEWAL_AVAILABLE": "false",
     "WECHAT_BINDING_AVAILABLE": "false",
+    "CONDITIONAL_KEEPALIVE_ENABLED": "false",
     "DATABASE_TLS_REQUIRED": "false",
     "AZURE_AUTH_MODE": "client_secret",
     "AZURE_SANDBOX_DISK_IMAGE_PUBLIC": "true",
@@ -48,6 +55,7 @@ BOOLEAN_KEYS = {
     "COOKIE_SECURE", "APPROVAL_ONLY", "PAT_ACTIVATION_AVAILABLE", "PAT_RENEWAL_AVAILABLE",
     "DATABASE_TLS_REQUIRED", "AZURE_SANDBOX_DISK_IMAGE_PUBLIC",
     "WECHAT_BINDING_AVAILABLE",
+    "CONDITIONAL_KEEPALIVE_ENABLED",
 }
 
 
@@ -177,6 +185,9 @@ def load_local_settings(root, env_file=".env") -> dict[str, str]:
         raise ConfigurationError("DATABASE_URL must be a valid mysql+pymysql connection URL.") from None
     if config.get("DATABASE_TLS_CA_FILE") and config["DATABASE_TLS_REQUIRED"] != "true":
         raise ConfigurationError("DATABASE_TLS_CA_FILE requires DATABASE_TLS_REQUIRED=true.")
+    if any(config.get(key) for key in LOCAL_KEYS if key.startswith("KEEPALIVE_AZURE_")):
+        warnings.warn("KEEPALIVE_AZURE_* settings are ignored; keepalive uses the worker AZURE_* settings.",
+                      UserWarning, stacklevel=2)
     return config
 
 
@@ -184,14 +195,15 @@ def base_environment() -> dict[str, str]:
     return {
         key: value for key, value in os.environ.items()
         if key not in CONFIG_KEYS
-        and not key.startswith(("AZURE_", "GITHUB_", "MYSQL_", "DATABASE_", "PAT_", "VITE_", "FLASK_",
-                                "DEVICE_", "WECHAT_", "WORKER_", "COPILOT_NATIVE_", "COMPOSE_", "DOCKER_"))
+        and not key.startswith(("AZURE_", "GITHUB_", "MYSQL_", "DATABASE_", "KEEPALIVE_", "PAT_", "VITE_", "FLASK_",
+                                "DEVICE_", "WECHAT_", "WORKER_", "CONDITIONAL_", "COPILOT_NATIVE_", "COMPOSE_", "DOCKER_"))
         and key != "GH_TOKEN"
     }
 
 
 def component_environment(config: Mapping[str, str], role: str) -> dict[str, str]:
-    keys = {"api": API_KEYS, "worker": WORKER_KEYS, "migration": DATABASE_KEYS}[role]
+    keys = {"api": API_KEYS, "worker": WORKER_KEYS, "keepalive": KEEPALIVE_KEYS,
+            "migration": DATABASE_KEYS}[role]
     return {
         **base_environment(), **{key: value for key, value in config.items() if key in keys},
         "FLASK_SKIP_DOTENV": "1", "FLASK_DEBUG": "0", "PYTHONIOENCODING": "utf-8",
@@ -201,7 +213,8 @@ def component_environment(config: Mapping[str, str], role: str) -> dict[str, str
 def redact(message, config: Mapping[str, str]) -> str:
     result = str(message)
     secrets = [config.get(key, "") for key in (
-        "DATABASE_URL", "APP_SECRET", "JWT_SECRET", "GITHUB_CLIENT_SECRET", "AZURE_CLIENT_SECRET",
+        "DATABASE_URL", "APP_SECRET", "JWT_SECRET", "GITHUB_CLIENT_SECRET",
+        "AZURE_CLIENT_SECRET", "KEEPALIVE_AZURE_CLIENT_SECRET",
         "MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD", "DEVICE_CODE_KEY", "WECHAT_QR_KEY",
     )]
     if config.get("DATABASE_URL"):

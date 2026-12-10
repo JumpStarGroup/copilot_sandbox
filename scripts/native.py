@@ -136,6 +136,7 @@ def run_native(root, config, *, migrate=False):
     with tempfile.TemporaryDirectory(prefix="copilot-native-") as temporary:
         run_id = uuid4().hex
         worker_environment = component_environment(config, "worker")
+        keepalive_env = component_environment(config, "keepalive")
         heartbeat = Path(temporary) / "worker.heartbeat"
         worker_environment["WORKER_HEARTBEAT_PATH"] = str(heartbeat)
         os.environ.clear()
@@ -167,6 +168,9 @@ def run_native(root, config, *, migrate=False):
             print("Starting the platform worker; it may process existing Azure tasks even when PAT is disabled.")
             worker_process = spawn([sys.executable, "-m", "backend.worker"], root, worker_environment)
             processes.append(("worker", worker_process))
+            processes.append(("keepalive", spawn(
+                [sys.executable, "-m", "backend.keepalive"], root, keepalive_env,
+            )))
             deadline = time.monotonic() + 60
             while not heartbeat.is_file():
                 if any(process.poll() is not None for _, process in processes) or time.monotonic() >= deadline:

@@ -8,6 +8,7 @@ param location string = 'southeastasia'
 param environmentName string = 'cae-sandbox-sea'
 param registryName string = 'acrsandbox286c0155'
 param mysqlHost string = ''
+param keepaliveEnabled bool = false
 
 @secure()
 @minLength(1)
@@ -88,6 +89,7 @@ resource api 'Microsoft.App/containerApps@2025-01-01' = {
           { name: 'PUBLIC_BASE_URL', value: publicBaseUrl }
           { name: 'COOKIE_SECURE', value: 'true' }
           { name: 'APPROVAL_ONLY', value: 'false' }
+          { name: 'CONDITIONAL_KEEPALIVE_ENABLED', value: string(keepaliveEnabled) }
           { name: 'PAT_ACTIVATION_AVAILABLE', value: 'true' }
           { name: 'AZURE_MANAGED_IDENTITY_CLIENT_ID', value: identities[0].properties.clientId }
         ])
@@ -131,7 +133,24 @@ resource worker 'Microsoft.App/containerApps@2025-01-01' = {
           { name: 'AZURE_SANDBOX_CPU', value: settings.sandboxCpu }
           { name: 'AZURE_SANDBOX_MEMORY', value: settings.sandboxMemory }
           { name: 'AZURE_SANDBOX_IDLE_SECONDS', value: string(settings.sandboxIdleSeconds) }
+          { name: 'CONDITIONAL_KEEPALIVE_ENABLED', value: string(keepaliveEnabled) }
         ])
+      }, {
+        name: 'keepalive'
+        image: backendImage
+        command: ['python', '-m', 'backend.keepalive']
+        resources: { cpu: json('0.5'), memory: '1Gi' }
+        env: concat(databaseEnv, azureEnv, [
+          { name: 'AZURE_MANAGED_IDENTITY_CLIENT_ID', value: identities[1].properties.clientId }
+          { name: 'CONDITIONAL_KEEPALIVE_ENABLED', value: string(keepaliveEnabled) }
+        ])
+        probes: [for kind in ['Startup', 'Readiness']: {
+          type: kind
+          exec: { command: ['python', '-m', 'backend.keepalive', '--healthcheck'] }
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 3
+        }]
       }]
       scale: { minReplicas: 1, maxReplicas: 1 }
     }

@@ -118,6 +118,7 @@ class AzureSandboxClient:
         sandbox_group: str,
         api_version: str = API_VERSION,
         http: requests.Session | None = None,
+        request_timeout: tuple[int, int] = (10, 60),
     ):
         if not re.fullmatch(r"[a-z0-9]+", region):
             raise ValueError("Invalid Azure region.")
@@ -129,6 +130,7 @@ class AzureSandboxClient:
         self.credential = credential
         self.http = http or requests.Session()
         self.api_version = api_version
+        self.request_timeout = request_timeout
         self.base_url = (
             f"https://management.{region}.azuredevcompute.io/subscriptions/{quote(subscription_id, safe='')}"
             f"/resourceGroups/{quote(resource_group, safe='')}"
@@ -172,7 +174,7 @@ class AzureSandboxClient:
             response = self.http.request(
                 method, url, params={"api-version": self.api_version},
                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-                json=payload, timeout=(10, 60), allow_redirects=False,
+                json=payload, timeout=self.request_timeout, allow_redirects=False,
             )
         except requests.RequestException:
             if ambiguous == "create":
@@ -318,6 +320,10 @@ class AzureSandboxClient:
             ambiguous="operation", allow_empty=True, expected_status=204,
         )
 
+    def get_egress_decisions(self, sandbox_id: str) -> dict:
+        return self._request("GET", f"{self._sandbox_url(sandbox_id)}/egressDecisions",
+                             expected_status=200)
+
     def execute_command(
         self,
         sandbox_id: str,
@@ -358,7 +364,7 @@ class AzureSandboxClient:
         return result
 
 
-def create_client_from_env() -> AzureSandboxClient:
+def create_client_from_env(*, request_timeout: tuple[int, int] | None = None) -> AzureSandboxClient:
     from azure.identity import ClientSecretCredential, ManagedIdentityCredential
     from .configuration import ConfigurationError, normalize_settings, validate_azure
 
@@ -368,6 +374,10 @@ def create_client_from_env() -> AzureSandboxClient:
     except ConfigurationError as error:
         raise ValueError(str(error)) from None
     mode = settings["AZURE_AUTH_MODE"]
+    credential_options = (
+        {"connection_timeout": 5, "read_timeout": 10, "retry_total": 0}
+        if request_timeout is not None else {}
+    )
     if mode == "client_secret":
         required = ("AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET")
         missing = [key for key in required if not settings.get(key)]
@@ -377,10 +387,11 @@ def create_client_from_env() -> AzureSandboxClient:
             tenant_id=settings["AZURE_TENANT_ID"],
             client_id=settings["AZURE_CLIENT_ID"],
             client_secret=settings["AZURE_CLIENT_SECRET"],
+            **credential_options,
         )
     elif mode == "managed_identity":
         client_id = settings.get("AZURE_MANAGED_IDENTITY_CLIENT_ID") or None
-        credential = ManagedIdentityCredential(client_id=client_id)
+        credential = ManagedIdentityCredential(client_id=client_id, **credential_options)
     else:
         raise ValueError("AZURE_AUTH_MODE must be client_secret or managed_identity.")
     return AzureSandboxClient(
@@ -390,4 +401,5 @@ def create_client_from_env() -> AzureSandboxClient:
         resource_group=settings["AZURE_RESOURCE_GROUP"],
         sandbox_group=settings["AZURE_SANDBOX_GROUP"],
         api_version=settings["AZURE_SANDBOX_API_VERSION"],
+        request_timeout=request_timeout if request_timeout is not None else (10, 60),
     )

@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import timedelta, timezone
 import sys
 from threading import Barrier
 
@@ -19,7 +19,7 @@ from backend.azure_sandboxes import (
 )
 from backend.device_flow import DeviceFlowStatus
 from backend.device_codes import DeviceCodeCipher
-from backend.models import AuditEntry, Base, SandboxRequest, SandboxResource, User, new_uuid, utcnow
+from backend.models import AuditEntry, Base, SandboxConditionalKeepalive, SandboxRequest, SandboxResource, User, new_uuid, utcnow
 from backend.service import (
     ConflictError,
     cancel_activation,
@@ -943,6 +943,49 @@ def test_creation_and_initialization_remain_manually_unverified(engine, queued_r
         resource = resource_one(db, resource_id)
         assert resource.lifecycle_status == "running"
         assert resource.readiness_status == "manual_verification_required"
+
+
+def test_new_initialized_plan_is_atomic_and_stop_resume_delete_invalidate_it(engine, queued_resource):
+    resource_id, owner_id = queued_resource
+    azure = FakeAzure()
+    worker = SandboxWorker(engine, azure, disk_name="copilot", worker_id="worker-keepalive",
+                           initializer=lambda *_: None, keepalive_enabled=True)
+    assert worker.run_once()
+    assert worker.run_once()
+    with Session(engine, expire_on_commit=False) as session:
+        plan = session.get(SandboxConditionalKeepalive, resource_id)
+        assert plan is not None
+        assert plan.interval_seconds == 180
+        assert plan.next_check_at > plan.enabled_at
+        owner = user_one(session, owner_id)
+        enqueue_resource_operation(session, owner, resource_id, "stop")
+        session.refresh(plan)
+        assert plan.generation == 1
+    assert worker.run_once()
+    assert worker.run_once()
+    with Session(engine, expire_on_commit=False) as session:
+        enqueue_resource_operation(session, user_one(session, owner_id), resource_id, "resume")
+    assert worker.run_once()
+    with Session(engine, expire_on_commit=False) as session:
+        plan = session.get(SandboxConditionalKeepalive, resource_id)
+        assert plan.generation == 2
+        assert plan.next_check_at.replace(tzinfo=timezone.utc) > utcnow()
+        from backend.service import delete_resource
+        delete_resource(session, user_one(session, owner_id), resource_id)
+        session.refresh(plan)
+        assert plan.status == "disabled"
+        assert plan.generation == 3
+
+
+def test_disabled_keepalive_does_not_register_new_plan(engine, queued_resource):
+    resource_id, _ = queued_resource
+    azure = FakeAzure()
+    worker = SandboxWorker(engine, azure, disk_name="copilot", worker_id="worker-ordinary",
+                           initializer=lambda *_: None)
+    assert worker.run_once()
+    assert worker.run_once()
+    with Session(engine) as session:
+        assert session.get(SandboxConditionalKeepalive, resource_id) is None
 
 
 def test_workers_cannot_claim_the_same_operation(engine, queued_resource):

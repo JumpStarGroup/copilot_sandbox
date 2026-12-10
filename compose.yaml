@@ -14,6 +14,12 @@ services:
       file: compose.worker.yaml
       service: worker
 
+  keepalive:
+    extends:
+      file: compose.worker.yaml
+      service: keepalive
+    profiles: ["keepalive"]
+
   web:
     build:
       context: .

@@ -10,7 +10,7 @@ import pytest
 from flask import Flask, jsonify
 
 from backend.configuration import (
-    ConfigurationError, component_environment, load_local_settings, redact,
+    AZURE_KEYS, DATABASE_KEYS, ConfigurationError, component_environment, load_local_settings, redact,
 )
 from scripts import native, start
 
@@ -99,6 +99,32 @@ def test_wechat_key_is_independent_redacted_and_only_reaches_api_worker(native_f
         load_local_settings(ROOT, str(native_file(WECHAT_BINDING_AVAILABLE="true")))
     with pytest.raises(ConfigurationError, match="independent"):
         load_local_settings(ROOT, str(native_file(WECHAT_BINDING_AVAILABLE="true", WECHAT_QR_KEY=key, DEVICE_CODE_KEY=key)))
+
+
+@pytest.mark.parametrize("overrides", [
+    {},
+    {"AZURE_AUTH_MODE": "managed_identity", "AZURE_MANAGED_IDENTITY_CLIENT_ID": "worker-managed-id"},
+])
+def test_keepalive_reuses_worker_database_and_azure_settings(native_file, overrides):
+    settings = load_local_settings(ROOT, str(native_file(CONDITIONAL_KEEPALIVE_ENABLED="true", **overrides)))
+    worker = component_environment(settings, "worker")
+    keepalive = component_environment(settings, "keepalive")
+    for key in AZURE_KEYS | DATABASE_KEYS:
+        assert keepalive.get(key) == worker.get(key)
+    assert not {"APP_SECRET", "JWT_SECRET", "GITHUB_CLIENT_SECRET"} & keepalive.keys()
+
+
+def test_legacy_keepalive_identity_is_warned_and_not_used(native_file):
+    with pytest.warns(UserWarning, match=r"KEEPALIVE_AZURE_\* settings are ignored"):
+        settings = load_local_settings(ROOT, str(native_file(
+            CONDITIONAL_KEEPALIVE_ENABLED="true", KEEPALIVE_AZURE_CLIENT_ID="obsolete-client",
+            KEEPALIVE_AZURE_CLIENT_SECRET="obsolete-secret",
+        )))
+    keepalive = component_environment(settings, "keepalive")
+    assert keepalive["AZURE_CLIENT_ID"] == settings["AZURE_CLIENT_ID"]
+    assert keepalive["AZURE_CLIENT_SECRET"] == settings["AZURE_CLIENT_SECRET"]
+    assert "obsolete-secret" not in keepalive.values()
+    assert "obsolete-secret" not in redact("obsolete-secret", settings)
 
 
 @pytest.mark.parametrize("url", [
@@ -352,6 +378,11 @@ def test_compose_components_forward_the_shared_contract_without_forcing_pat():
     assert API_KEYS <= api_keys
     assert WORKER_KEYS <= worker_keys
     assert not {"APP_SECRET", "JWT_SECRET", "GITHUB_CLIENT_SECRET"} & worker_keys
+    keepalive = (ROOT / "compose.worker.yaml").read_text(encoding="utf-8").split("\n  worker:", 1)[0]
+    assert re.search(r"^      DATABASE_URL: \$\{DATABASE_URL:\?", keepalive, re.MULTILINE)
+    for key in ("AZURE_AUTH_MODE", "AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET",
+                "AZURE_MANAGED_IDENTITY_CLIENT_ID"):
+        assert re.search(rf"^      {key}: \$\{{{key}[:-]", keepalive, re.MULTILINE)
     pat_overlay = (ROOT / "compose.pat-local.yaml").read_text(encoding="utf-8")
     assert re.search(r"PAT_ACTIVATION_AVAILABLE: \$\{PAT_ACTIVATION_AVAILABLE:-false\}", pat_overlay)
 
@@ -402,10 +433,11 @@ def test_native_vite_error_log_redacts_oauth_query(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is required for native Vite checks")
-@pytest.mark.parametrize("pat,failure", [
-    (False, None), (True, None), (False, "frontend"), (False, "worker"), (False, "worker-start"),
+@pytest.mark.parametrize("pat,keepalive,failure", [
+    (False, False, None), (False, True, None), (True, False, None), (False, False, "frontend"),
+    (False, False, "worker"), (False, False, "worker-start"),
 ])
-def test_owned_api_and_real_vite_proxy_start_and_clean_up(native_file, monkeypatch, capfd, pat, failure):
+def test_owned_api_and_real_vite_proxy_start_and_clean_up(native_file, monkeypatch, capfd, pat, keepalive, failure):
     from backend import app as app_module
 
     application = Flask("synthetic-native-lifecycle")
@@ -437,6 +469,12 @@ def test_owned_api_and_real_vite_proxy_start_and_clean_up(native_file, monkeypat
                        "Path(os.environ['WORKER_HEARTBEAT_PATH']).touch(); time.sleep(60)"]
             if failure == "worker-start":
                 command = [command[0], "-c", "raise SystemExit(3)"]
+        elif command[1:3] == ["-m", "backend.keepalive"]:
+            assert environment["DATABASE_URL"] == config["DATABASE_URL"]
+            assert environment["CONDITIONAL_KEEPALIVE_ENABLED"] == str(keepalive).lower()
+            assert environment["AZURE_CLIENT_SECRET"] == config["AZURE_CLIENT_SECRET"]
+            assert "APP_SECRET" not in environment
+            command = [command[0], "-c", "import time; time.sleep(60)"]
         else:
             assert "AZURE_CLIENT_SECRET" not in environment
             assert "APP_SECRET" not in environment
@@ -464,6 +502,7 @@ def test_owned_api_and_real_vite_proxy_start_and_clean_up(native_file, monkeypat
     monkeypatch.setattr(native.time, "sleep", interrupt_after_ready)
     config = load_local_settings(ROOT, str(native_file(
         PAT_ACTIVATION_AVAILABLE=str(pat).lower(), PAT_RENEWAL_AVAILABLE=str(pat).lower(),
+        CONDITIONAL_KEEPALIVE_ENABLED=str(keepalive).lower(),
         WEB_PORT=str(ports[0]), API_PORT=str(ports[1]),
     )))
     expected = native.NativeStartError if failure else KeyboardInterrupt
@@ -472,7 +511,7 @@ def test_owned_api_and_real_vite_proxy_start_and_clean_up(native_file, monkeypat
     assert checked == ([] if failure == "worker-start" else [True])
     assert disposed == [True]
     assert all(process.poll() is not None for process in owned)
-    assert len(owned) == 2
+    assert len(owned) == 3
     assert dict(os.environ) == previous
     for port in ports:
         native.check_port(port)

@@ -73,6 +73,17 @@ def test_rest_get_uses_data_plane_and_encodes_group(make_client):
     assert kwargs["allow_redirects"] is False
 
 
+def test_egress_decisions_read_is_scoped_to_one_sandbox_and_not_a_command(make_client):
+    http = FakeHttp(FakeResponse(200, {"allowed": [], "denied": []}))
+    client = make_client(http)
+    assert client.get_egress_decisions("sandbox-123") == {"allowed": [], "denied": []}
+    assert len(http.calls) == 1
+    method, url, kwargs = http.calls[0]
+    assert method == "GET"
+    assert url.endswith("/sandboxes/sandbox-123/egressDecisions")
+    assert kwargs["params"] == {"api-version": "2026-09-01-preview"}
+
+
 @pytest.fixture
 def correspondence_labels():
     return {

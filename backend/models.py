@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -122,6 +122,63 @@ class SandboxResource(Base):
     )
     application: Mapped[SandboxRequest] = relationship(back_populates="resource")
     owner: Mapped[User] = relationship(foreign_keys=[owner_user_id])
+
+
+class SandboxKeepaliveRules(Base):
+    __tablename__ = "sandbox_keepalive_rules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    rules: Mapped[list[dict[str, str | bool]]] = mapped_column(JSON, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class SandboxConditionalKeepalive(Base):
+    __tablename__ = "sandbox_conditional_keepalives"
+    __table_args__ = (Index("ix_keepalive_due", "status", "next_check_at", "lease_expires_at"),)
+
+    resource_id: Mapped[str] = mapped_column(ForeignKey("sandbox_resources.id"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    disabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=180)
+    configured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    enabled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    next_check_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    lease_owner: Mapped[str | None] = mapped_column(String(100))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_outcome: Mapped[str | None] = mapped_column(String(40))
+    last_matched_host: Mapped[str | None] = mapped_column(String(253))
+    last_decision: Mapped[str | None] = mapped_column(String(10))
+    last_command_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_command_outcome: Mapped[str | None] = mapped_column(String(20))
+    last_error_code: Mapped[str | None] = mapped_column(String(50))
+
+
+class SandboxKeepaliveAttempt(Base):
+    __tablename__ = "sandbox_keepalive_attempts"
+    __table_args__ = (
+        Index("ix_keepalive_attempts_time", "recorded_at", "id"),
+        Index("ix_keepalive_attempts_resource_time", "resource_id", "recorded_at", "id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    cycle_id: Mapped[str] = mapped_column(String(36), nullable=False, unique=True)
+    resource_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    sandbox_id_snapshot: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    window_start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    window_end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    request_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(50))
+    matched_host: Mapped[str | None] = mapped_column(String(253))
+    decision_type: Mapped[str | None] = mapped_column(String(10))
+    rule_version: Mapped[int | None] = mapped_column(Integer)
 
 
 class WechatInstance(Base):

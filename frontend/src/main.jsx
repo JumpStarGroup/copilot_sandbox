@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next";
 import "./i18n";
 import "./style.css";
 import WechatBindings from "./WechatBindings";
+import KeepaliveAdmin from "./KeepaliveAdmin";
 
 const PAGE_SIZE = 20;
 const endpoints = {
@@ -97,7 +98,7 @@ function operationStageKey(item) {
   return null;
 }
 
-const adminPages = ["admin", "adminRequests", "adminResources"];
+const adminPages = ["admin", "adminRequests", "adminResources", "keepalive"];
 const adminOrders = {
   status: ["pending", "approved", "rejected", "withdrawn"],
   sandbox_type: ["copilot", "vscode"],
@@ -361,7 +362,7 @@ function App() {
   }, [user, page, offset, refreshKey]);
 
   useEffect(() => {
-    if (!user?.is_admin || !isAdminPage) return undefined;
+    if (!user?.is_admin || !isAdminPage || page === "keepalive") return undefined;
     const sequence = ++adminSequence.current;
     let active = true;
     let timer;
@@ -403,7 +404,7 @@ function App() {
   }, [user, page, adminQueryKey, refreshKey]);
 
   useEffect(() => {
-    if (!user?.is_admin || !isAdminPage) return undefined;
+    if (!user?.is_admin || !isAdminPage || page === "keepalive") return undefined;
     const sequence = ++candidateSequence.current;
     let active = true;
     const controller = new AbortController();
@@ -1152,6 +1153,8 @@ function App() {
             <button className={page === "adminRequests" ? "nav active" : "nav"} onClick={() => navigate("adminRequests")}><span>04</span>{t("adminRequests")}</button>
             <button className={page === "adminResources" ? "nav active" : "nav"} onClick={() => navigate("adminResources")}><span>05</span>{t("adminResources")}</button>
             <button className={page === "audit" ? "nav active" : "nav"} onClick={() => navigate("audit")}><span>06</span>{t("audit")}</button></>}
+          {user.is_admin && <button className={page === "keepalive" ? "nav active" : "nav"}
+            onClick={() => navigate("keepalive")}><span>07</span>{t("keepalive.title")}</button>}
           <div className="identity"><div className="avatar">{user.login.charAt(0).toUpperCase()}</div><div><strong>{user.login}</strong><small>{t(user.is_admin ? "adminRole" : "userRole")}</small></div></div>
         </aside>
         <section className="content"><div className="content-heading"><div><div className="eyebrow"><span /> {t("overview")}</div><h2>{t("welcome")}, <em>{user.login}</em></h2><p>{t("welcomeText")}</p></div><div className="heading-number">/ 01</div></div>
@@ -1163,7 +1166,8 @@ function App() {
             <div className="type-grid"><div className="type-card selected"><div className="type-top"><span>01 / COPILOT</span><Tag color="green">{t("select")}</Tag></div><strong>Copilot Sandbox</strong><p>GitHub Copilot · Azure ACA</p></div><div className="type-card inactive"><div className="type-top"><span>02 / EDITOR</span><Tag>{t("coming")}</Tag></div><strong>VS Code Sandbox</strong><p>Visual Studio Code · Azure ACA</p></div></div>
             <Alert className="auth-alert" type="info" showIcon message={t("authorizationAfterApproval")} />
             <Form form={form} layout="vertical" onFinish={async (values) => { if (await mutate("/api/v1/requests", values)) form.resetFields(); }}><Form.Item label={t("purpose")} name="purpose" rules={[{ required: true, whitespace: true, message: t("purposeRequired") }]}><Input.TextArea rows={3} maxLength={4000} placeholder={t("purposePlaceholder")} /></Form.Item><Button type="primary" htmlType="submit" loading={busy}>{t("submit")} <ArrowRightOutlined /></Button></Form></>}
-          <div className="section-title table-heading"><div><span className="section-index">02 / {page.toUpperCase()}</span><h3>{t(page === "requests" ? "listTitle" : page)}</h3>{page === "requests" && <p>{t("listDescription")}</p>}{isResources && <p>{t("resourceDescription")}</p>}</div></div>
+          {page === "keepalive" && <KeepaliveAdmin request={apiWithTimeout} csrf={user.csrf} onAccessLost={clearAdminAccess} />}
+          {page !== "keepalive" && <><div className="section-title table-heading"><div><span className="section-index">02 / {page.toUpperCase()}</span><h3>{t(page === "requests" ? "listTitle" : page)}</h3>{page === "requests" && <p>{t("listDescription")}</p>}{isResources && <p>{t("resourceDescription")}</p>}</div></div>
           {page === "resources" && <Alert className="resource-status-guide" type="info" showIcon
             message={t("resourceStatusGuideTitle")}
             description={<ul>
@@ -1243,7 +1247,7 @@ function App() {
               onClick={() => changeAdminQuery({ offset: (adminQuery.offset || 0) + PAGE_SIZE })}>{t("next")}</Button>
           </div> : <div className="list-controls" style={{ display: "flex", gap: 12, alignItems: "center", justifyContent: "flex-end", marginTop: 16 }}><Button disabled={offset === 0 || listLoading} onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}>{t("previous")}</Button>
             <span>{t("pageNumber", { number: Math.floor(offset / PAGE_SIZE) + 1 })}</span>
-            <Button disabled={rows.length < PAGE_SIZE || listLoading} onClick={() => setOffset(offset + PAGE_SIZE)}>{t("next")}</Button></div>}
+            <Button disabled={rows.length < PAGE_SIZE || listLoading} onClick={() => setOffset(offset + PAGE_SIZE)}>{t("next")}</Button></div>}</>}
         </section></main>}
       <footer><span>SANDBOX CONTROL</span><span>GITHUB × AZURE / POC</span></footer>
       <Modal title={t("resourceDetails")} open={!!adminDetailId} footer={null} width={1000}
