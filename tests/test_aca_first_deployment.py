@@ -299,6 +299,23 @@ def test_compiled_apps_keep_ingress_identities_and_secrets_separate(compiled_tem
     assert "mysql-bootstrap-admin" not in json.dumps(arm)
 
 
+def test_compiled_worker_keepalive_shares_identity_and_database(compiled_templates):
+    arm = compiled_templates["apps"]
+    worker = next(resource for resource in arm["resources"] if resource["name"] == "ca-sandbox-worker")
+    containers = worker["properties"]["template"]["containers"]
+    assert [container["name"] for container in containers] == ["worker", "keepalive"]
+    keepalive = containers[1]
+    assert keepalive["command"] == ["python", "-m", "backend.keepalive"]
+    assert "variables('databaseEnv')" in keepalive["env"]
+    assert "variables('azureEnv')" in keepalive["env"]
+    worker_identity = containers[0]["env"].split("createObject('name', 'AZURE_MANAGED_IDENTITY_CLIENT_ID'", 1)[1].split(".clientId", 1)[0]
+    keepalive_identity = keepalive["env"].split("createObject('name', 'AZURE_MANAGED_IDENTITY_CLIENT_ID'", 1)[1].split(".clientId", 1)[0]
+    assert worker_identity == keepalive_identity
+    assert "parameters('keepaliveEnabled')" in keepalive["env"]
+    assert arm["parameters"]["keepaliveEnabled"]["defaultValue"] is False
+    assert {secret["name"] for secret in worker["properties"]["configuration"]["secrets"]} == {"app-database-url"}
+
+
 def test_compiled_migration_is_manual_and_only_has_ddl_credentials(compiled_templates):
     arm = compiled_templates["migration"]
     assert arm["parameters"]["migrationDatabaseUrl"]["type"].lower() == "securestring"

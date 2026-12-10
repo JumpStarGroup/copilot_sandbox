@@ -19,6 +19,18 @@ Sandbox ID 展示／复制及新建 Labels 按 [双向关联技术设计](docs/d
 
 **默认不启用真实激活**：Device Flow 正式门禁保持关闭；PAT 路径通过独立的 `PAT_ACTIVATION_AVAILABLE` 开关控制，默认为 `false`。平台已实测用新申请完成 PAT 提交、Sandbox 创建、CLI 自动升级、host 启动和客户端新建会话；凭据来源、隔离和恢复可靠性仍未验证，不得用于生产。此前一次恢复后重启 host 才恢复连接，另一次则无需重启。详情与限制见 [测试记录](docs/aca-copilot-sandbox-test-2026-11-22.md)。不要通过修改数据库绕过限制。
 
+### 按 Copilot 出站活动条件保活（默认关闭）
+
+实现范围见[已批准设计](docs/design/design-sandbox-conditional-keepalive.md)与[开发记录](docs/development/dev-sandbox-conditional-keepalive.md)。开启后自动纳入本平台登记且符合条件的新旧 Copilot Sandbox，不扫描同组平台外实例。默认每 180 秒观察最近 180 秒，管理员可设置各目标的 150–600 秒周期并查看 90 天派发历史。后台在检查和派发前核验归属与 `Running`，同轮最多执行一次固定 `date -u`，不暴露端口或恢复停止的实例。
+
+「条件保活」的全局匹配规则只接受精确域名，可添加、启停及排序，保存后无需重启。默认仅启用 `api.enterprise.githubcopilot.com`、`api.business.githubcopilot.com`；遥测可手动启用。只有可靠 `allowed` 命中才具备派发资格；优先级只决定记录哪条证据，`denied` 不参与。判据不改变 Sandbox 的出站策略，命中不等于 Agent 正在工作，命令成功也不证明 ACA 已计入 `Active`。
+
+下次检查、平台派发时间和历史筛选默认使用浏览器当前时区，可切换到 UTC；偏好只保存在当前浏览器。历史起止时间使用带偏移的 ISO 8601 格式，切换时区不改变已选的查询范围。此页面调整不改变后端 UTC 调度和存储，无需额外数据库迁移。
+
+`CONDITIONAL_KEEPALIVE_ENABLED=false` 为默认值；禁用时不登记新计划、不派发命令，过期记录仍会清理。升级前按授权备份并停止旧保活副本，显式迁移至 `0009_keepalive_rules`，再更新匹配的 API、Web 和 worker；不要新旧保活进程混跑或用旧版继续派发来回退。原生与容器模式均复用普通 worker 的 `DATABASE_URL` 和 `AZURE_*`，无需额外账号；旧 `KEEPALIVE_AZURE_*` 被忽略，旧 `KEEPALIVE_DATABASE_URL` 不再支持。
+
+[ACA 首发模板](infra/aca-first-apps.bicep)在无 ingress 的 worker App 内运行保活容器，共用 worker 的托管身份和数据库 Secret，默认不派发。共用身份意味着保活进程拥有该账号的全部数据库和 Azure 权限，不能单独撤销；部署前须评审这些权限。确认状态读取、egress/命令权限、目标镜像 `date` 可用性、不会唤醒已暂停目标、平台 Active 证据及容量后方可开启。保活进程自身会定期核对平台登记；无需依赖普通 worker 的首次初始化回调。关闭派发时仍应运行维护进程，直至保留期结束。仅开发批准不授予云端查询、执行命令、真实迁移或部署权限。
+
 ### 微信Claw绑定（默认关闭，尚未通过真实环境验收）
 
 已完成 Copilot host 初始化的所有者可在“我的 Sandbox”直接打开“维护微信Claw”。

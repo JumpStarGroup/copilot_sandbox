@@ -14,7 +14,10 @@ from sqlalchemy.orm import Session
 
 from backend.app import create_app
 from backend.database import database_connect_args, require_current_schema
-from backend.models import Base, SandboxResource, User, WechatBinding, WechatInstance, WechatLoginAttempt
+from backend.models import (
+    Base, SandboxConditionalKeepalive, SandboxKeepaliveAttempt, SandboxKeepaliveRules, SandboxRequest,
+    SandboxResource, User, WechatBinding, WechatInstance, WechatLoginAttempt,
+)
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -103,6 +106,52 @@ def test_unmigrated_database_is_not_accepted(tmp_path):
 
 
 @pytest.mark.parametrize("database", ("sqlite", "mysql"))
+def test_keepalive_rules_upgrade_preserves_old_decisions_and_intervals(tmp_path, monkeypatch, database):
+    url = (mysql_migration_url("MYSQL_KEEPALIVE_MIGRATION_TEST_DATABASE_URL") if database == "mysql"
+           else f"sqlite:///{tmp_path / 'keepalive-upgrade.db'}")
+    monkeypatch.setenv("DATABASE_URL", url)
+    config = Config(str(ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / "migrations"))
+    command.upgrade(config, "0008_conditional_keepalive")
+    engine = create_engine(url)
+    previous = Table("sandbox_keepalive_attempts", MetaData(), autoload_with=engine)
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    with Session(engine) as session, session.begin():
+        owner = User(github_id=987, login="owner")
+        session.add(owner)
+        session.flush()
+        request = SandboxRequest(user_id=owner.id, status="approved", purpose="test", sandbox_type="copilot")
+        session.add(request)
+        session.flush()
+        resource = SandboxResource(id="old-resource", request_id=request.id, owner_user_id=owner.id,
+                                   environment_name="old-env", azure_sandbox_id="old-azure")
+        session.add(resource)
+        session.flush()
+        session.add(SandboxConditionalKeepalive(resource_id=resource.id, interval_seconds=300,
+                                               configured_at=now, enabled_at=now, next_check_at=now))
+        session.execute(previous.insert().values(
+            id="old-attempt", cycle_id="old-cycle", resource_id=resource.id, sandbox_id_snapshot="old-azure",
+            created_at=now, recorded_at=now, window_start_at=now, window_end_at=now, interval_seconds=300,
+            status="succeeded", matched_host="telemetry.enterprise.githubcopilot.com", decision_type="denied",
+        ))
+    command.upgrade(config, "head")
+    with Session(engine) as session:
+        rules = session.get(SandboxKeepaliveRules, 1)
+        assert rules.version == 1 and [(rule["host"], rule["enabled"]) for rule in rules.rules] == [
+            ("api.enterprise.githubcopilot.com", True), ("api.business.githubcopilot.com", True),
+            ("telemetry.enterprise.githubcopilot.com", False), ("telemetry.business.githubcopilot.com", False),
+        ]
+        old = session.get(SandboxKeepaliveAttempt, "old-attempt")
+        assert (old.matched_host, old.decision_type, old.rule_version, old.recorded_at) == (
+            "telemetry.enterprise.githubcopilot.com", "denied", None, now.replace(tzinfo=None),
+        )
+        assert session.get(SandboxConditionalKeepalive, "old-resource").interval_seconds == 300
+    with pytest.raises(RuntimeError, match="Keepalive rule history must be retained"):
+        command.downgrade(config, "0008_conditional_keepalive")
+    engine.dispose()
+
+
+@pytest.mark.parametrize("database", ("sqlite", "mysql"))
 def test_wechat_migration_uses_general_initialization_evidence_and_guards_reservations(tmp_path, monkeypatch, database):
     url = (mysql_migration_url("MYSQL_WECHAT_TEST_DATABASE_URL") if database == "mysql"
            else f"sqlite:///{tmp_path / 'wechat-migration.db'}")
@@ -157,14 +206,14 @@ def test_wechat_migration_uses_general_initialization_evidence_and_guards_reserv
             id="retained", resource_id="wechat-1", instance_id="retained", slot=1, created_at=now,
         ))
     with pytest.raises(RuntimeError, match="Drain or reconcile"):
-        command.upgrade(config, "head")
+        command.upgrade(config, "0007_wechat_attempts")
     assert "current_attempt_id" not in {c["name"] for c in inspect(engine).get_columns("wechat_instances")}
     confirmed = now.replace(microsecond=0)
     with engine.begin() as connection:
         connection.execute(instances.update().values(
             stage="login_confirmed", login_status="confirmed", login_confirmed_at=confirmed,
         ))
-    command.upgrade(config, "head")
+    command.upgrade(config, "0007_wechat_attempts")
     with Session(engine) as session:
         for index in range(1, 5):
             resource = session.get(SandboxResource, f"wechat-{index}")

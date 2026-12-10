@@ -1,4 +1,5 @@
 import hmac
+import json
 import os
 import secrets
 import time
@@ -10,7 +11,7 @@ from uuid import UUID
 import jwt
 import requests
 from flask import Flask, g, jsonify, redirect, request, session
-from sqlalchemy import case, create_engine, exists, func, or_, select, text, update
+from sqlalchemy import and_, case, create_engine, exists, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
@@ -18,7 +19,12 @@ from .azure_sandboxes import AmbiguousOperationError, AzureSandboxError, create_
 from .database import database_connect_args, require_current_schema
 from .configuration import normalize_settings
 from .device_codes import DeviceCodeCipher, DeviceCodeError
-from .models import AuditEntry, SandboxRequest, SandboxResource, User, WechatBinding, WechatInstance, utcnow
+from .keepalive import candidate_conditions
+from .keepalive_rules import RULE_ID, InvalidStoredRules, RulesSnapshot, bounded_rule_lock, normalize_rules, read_rules
+from .models import (
+    AuditEntry, SandboxConditionalKeepalive, SandboxKeepaliveAttempt, SandboxKeepaliveRules,
+    SandboxRequest, SandboxResource, User, WechatBinding, WechatInstance, utcnow,
+)
 from .wechat_codes import WechatCodeError, WechatQrCipher, aware
 from .wechat_service import (
     WechatError, add_block_reason, binding_count, create_binding, find_instance, initialized,
@@ -164,7 +170,7 @@ def create_app(config=None):
     @app.after_request
     def protect_resource_responses(response):
         if request.path in ("/api/admin/requests", "/api/v1/admin/requests", "/api/v1/admin/resources",
-                            "/api/v1/admin/applicants"):
+                            "/api/v1/admin/applicants") or request.path.startswith("/api/v1/admin/keepalive/"):
             response.headers["Cache-Control"] = "no-store"
             response.vary.add("Cookie")
             if "db" in g:
@@ -953,6 +959,168 @@ def create_app(config=None):
             }
             for entry in entries
         ])
+
+    @authenticated(admin=True)
+    def manage_keepalive_rules():
+        if request.method in ("GET", "HEAD"):
+            snapshot = read_rules(db())
+        else:
+            body = request.get_json(silent=True)
+            if (not isinstance(body, dict) or set(body) != {"expected_version", "rules"}
+                    or type(body["expected_version"]) is not int or body["expected_version"] < 1):
+                raise ServiceError("An expected rule version and an ordered list of rules are required.")
+            try:
+                rules = normalize_rules(body["rules"])
+            except ValueError as error:
+                raise ServiceError(str(error)) from None
+            database = db()
+            with bounded_rule_lock(database.connection()):
+                current = read_rules(database, lock=True)
+                if current.version != body["expected_version"]:
+                    raise ConflictError("Keepalive rules changed. Reload the current configuration.")
+                snapshot = RulesSnapshot(current.version + 1, rules, utcnow())
+                updated = database.execute(update(SandboxKeepaliveRules).where(
+                    SandboxKeepaliveRules.id == RULE_ID, SandboxKeepaliveRules.version == current.version,
+                ).values(version=snapshot.version, rules=rules, updated_at=snapshot.updated_at))
+                if updated.rowcount != 1:
+                    raise ConflictError("Keepalive rules changed. Reload the current configuration.")
+                append_audit(database, g.user.id, "keepalive_rules", RULE_ID, "keepalive_rules_updated",
+                             reason=json.dumps({
+                                 "old_version": current.version, "new_version": snapshot.version,
+                                 "old_rules": current.rules, "new_rules": rules,
+                             }, separators=(",", ":")))
+                database.flush()
+            database.commit()
+        return jsonify(version=snapshot.version, rules=snapshot.rules,
+                       updated_at=snapshot.updated_at.replace(tzinfo=timezone.utc).isoformat())
+
+    @app.route("/api/v1/admin/keepalive/rules", methods=["GET", "PUT"])
+    def keepalive_rules():
+        try:
+            return manage_keepalive_rules()
+        except (SQLAlchemyError, InvalidStoredRules):
+            app.logger.warning("Keepalive rules could not be read or saved.")
+            return jsonify(error="keepalive_rules_unavailable",
+                           message="Keepalive rules are temporarily unavailable. Reload before retrying."), 503
+
+    @app.get("/api/v1/admin/keepalive/sandboxes")
+    @authenticated(admin=True)
+    def keepalive_sandboxes():
+        limit, offset = page()
+        statement = select(SandboxConditionalKeepalive, SandboxResource).select_from(SandboxResource).join(
+            SandboxRequest, SandboxRequest.id == SandboxResource.request_id
+        ).outerjoin(
+            SandboxConditionalKeepalive, SandboxConditionalKeepalive.resource_id == SandboxResource.id
+        ).where(
+            SandboxRequest.sandbox_type == "copilot",
+            or_(and_(*candidate_conditions()), SandboxConditionalKeepalive.status == "disabled",
+                and_(SandboxResource.provisioning_status == "completed",
+                     SandboxResource.lifecycle_status.not_in(("deleting", "deleted")),
+                     or_(SandboxResource.azure_sandbox_id.is_(None), SandboxResource.azure_sandbox_id == ""))),
+        )
+        total = db().scalar(select(func.count()).select_from(statement.subquery()))
+        entries = db().execute(statement.order_by(SandboxConditionalKeepalive.enabled_at.desc(),
+                                                   SandboxResource.id.desc())
+                               .limit(limit).offset(offset)).all()
+        response = jsonify([{
+            "id": resource.id, "azure_sandbox_id": resource.azure_sandbox_id,
+            "environment_name": resource.environment_name,
+            "status": ("identity_unverified" if not resource.azure_sandbox_id or
+                       (plan and plan.last_outcome == "identity_unverified") else
+                       plan.status if plan else "pending_enrollment"),
+            "interval_seconds": plan.interval_seconds if plan else None,
+            "generation": plan.generation if plan else None,
+            "next_check_at": plan.next_check_at.isoformat() if plan else None,
+            "last_outcome": plan.last_outcome if plan else None,
+            "last_error_code": plan.last_error_code if plan else None,
+        } for plan, resource in entries])
+        response.headers["X-Total-Count"] = str(total)
+        return response
+
+    @app.patch("/api/v1/admin/keepalive/sandboxes/<resource_id>")
+    @authenticated(admin=True)
+    def update_keepalive_sandbox(resource_id):
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or set(body) != {"interval_seconds", "expected_generation"}:
+            raise ServiceError("An interval and expected generation are required.")
+        interval = body["interval_seconds"]
+        expected = body["expected_generation"]
+        if type(interval) is not int or not 150 <= interval <= 600 or type(expected) is not int or expected < 0:
+            raise ServiceError("The interval must be an integer between 150 and 600.")
+        now = utcnow()
+        old_interval = db().scalar(select(SandboxConditionalKeepalive.interval_seconds).where(
+            SandboxConditionalKeepalive.resource_id == resource_id,
+            SandboxConditionalKeepalive.generation == expected,
+        ))
+        updated = db().execute(update(SandboxConditionalKeepalive).where(
+            SandboxConditionalKeepalive.resource_id == resource_id,
+            SandboxConditionalKeepalive.status == "active",
+            SandboxConditionalKeepalive.generation == expected,
+            or_(SandboxConditionalKeepalive.last_outcome.is_(None),
+                SandboxConditionalKeepalive.last_outcome != "identity_unverified"),
+            exists(select(SandboxResource.id).join(SandboxRequest).where(
+                SandboxResource.id == resource_id, *candidate_conditions(),
+            )),
+        ).values(interval_seconds=interval, configured_at=now,
+                 next_check_at=now + timedelta(seconds=interval),
+                 generation=SandboxConditionalKeepalive.generation + 1,
+                 lease_owner=None, lease_expires_at=None))
+        if updated.rowcount != 1:
+            db().rollback()
+            plan = db().get(SandboxConditionalKeepalive, resource_id)
+            if plan is None:
+                raise NotFoundError("Keepalive plan not found.")
+            raise ConflictError("The keepalive configuration changed; reload it.")
+        append_audit(db(), g.user.id, "resource", resource_id, "keepalive_interval_updated",
+                     reason=f"interval_seconds: {old_interval} -> {interval}")
+        db().commit()
+        return jsonify(id=resource_id, interval_seconds=interval, generation=expected + 1,
+                       configured_at=now.isoformat(),
+                       next_check_at=(now + timedelta(seconds=interval)).isoformat())
+
+    @app.get("/api/v1/admin/keepalive/attempts")
+    @authenticated(admin=True)
+    def keepalive_attempts():
+        limit, offset = page()
+        resource_id = request.args.get("resource_id")
+        if resource_id is not None and (not resource_id or len(resource_id) > 36):
+            raise ServiceError("Invalid resource ID.")
+        def parse_bound(name):
+            value = request.args.get(name)
+            if value is None:
+                return None
+            try:
+                date = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                raise ServiceError("Invalid UTC time range.") from None
+            if date.tzinfo is None or date.utcoffset() != timedelta(0):
+                raise ServiceError("Time range must use UTC.")
+            return date
+        start, end = parse_bound("from"), parse_bound("to")
+        if start and end and start > end:
+            raise ServiceError("Invalid time range.")
+        cutoff = utcnow() - timedelta(days=90)
+        statement = select(SandboxKeepaliveAttempt).where(SandboxKeepaliveAttempt.recorded_at >= cutoff)
+        if resource_id:
+            statement = statement.where(SandboxKeepaliveAttempt.resource_id == resource_id)
+        if start:
+            statement = statement.where(SandboxKeepaliveAttempt.recorded_at >= start)
+        if end:
+            statement = statement.where(SandboxKeepaliveAttempt.recorded_at <= end)
+        total = db().scalar(select(func.count()).select_from(statement.subquery()))
+        entries = db().scalars(statement.order_by(SandboxKeepaliveAttempt.recorded_at.desc(),
+                                                 SandboxKeepaliveAttempt.id.desc())
+                               .limit(limit).offset(offset)).all()
+        response = jsonify([{
+            "id": item.id, "resource_id": item.resource_id,
+            "sandbox_id": item.sandbox_id_snapshot, "recorded_at": item.recorded_at.isoformat(),
+            "interval_seconds": item.interval_seconds, "status": item.status,
+            "error_code": item.error_code,
+            "matched_host": item.matched_host, "decision_type": item.decision_type,
+            "rule_version": item.rule_version,
+        } for item in entries])
+        response.headers["X-Total-Count"] = str(total)
+        return response
 
     @app.get("/api/v1/resources")
     @authenticated()

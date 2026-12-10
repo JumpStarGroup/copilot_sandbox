@@ -141,6 +141,7 @@ class SandboxWorker:
         diagnostic_resource_id: str | None = None,
         wechat_cipher: WechatQrCipher | None = None,
         wechat_available: bool = False,
+        keepalive_enabled: bool = False,
     ):
         if (
             not disk_name or not worker_id or lease_seconds < 90
@@ -160,6 +161,7 @@ class SandboxWorker:
         self.cpu = cpu or None
         self.memory = memory or None
         self.auto_suspend_seconds = auto_suspend_seconds
+        self.keepalive_enabled = keepalive_enabled
         self.diagnostic_resource_id = str(UUID(diagnostic_resource_id)) if diagnostic_resource_id else None
         self.wechat_worker = WechatWorker(
             engine, client, worker_id=worker_id, cipher=wechat_cipher,
@@ -194,6 +196,15 @@ class SandboxWorker:
                 session.rollback()
                 LOG.warning("Resource operation lease was lost; result was not applied")
                 return False
+            if action == "host_initialization_finished" and self.keepalive_enabled and resource.copilot_initialized_at is None:
+                from .keepalive import register_plan
+                session.expire(resource)
+                session.refresh(resource)
+                if resource.provisioning_status == "completed":
+                    register_plan(session, resource, now=utcnow())
+            if action == "resume_completed":
+                from .keepalive import reset_plan_after_resume
+                reset_plan_after_resume(session, resource.id)
             if action:
                 audit(session, None, "resource", resource.id, action, request_id=resource.request_id)
             session.commit()
@@ -1260,6 +1271,7 @@ def main() -> None:
         diagnostic_resource_id=os.environ.get("AZURE_CREATE_DIAGNOSTIC_RESOURCE_ID") or None,
         wechat_cipher=wechat_cipher,
         wechat_available=settings["WECHAT_BINDING_AVAILABLE"] == "true" and settings["APPROVAL_ONLY"] != "true",
+        keepalive_enabled=settings["CONDITIONAL_KEEPALIVE_ENABLED"] == "true",
     )
     failures = 0
     while True:

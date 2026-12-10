@@ -17,6 +17,11 @@ services:
       file: compose.worker.yaml
       service: worker
 
+  keepalive:
+    extends:
+      file: compose.worker.yaml
+      service: keepalive
+
   web:
     build:
       context: .

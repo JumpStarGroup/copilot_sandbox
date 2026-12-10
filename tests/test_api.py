@@ -1,15 +1,20 @@
+import json
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
 import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import event, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from backend.app import create_app
 from backend.azure_sandboxes import AmbiguousOperationError, AzureSandboxHttpError
 from backend.device_flow import DeviceFlowStatus
-from backend.models import AuditEntry, Base, SandboxRequest, SandboxResource, User, utcnow
+from backend.models import (
+    AuditEntry, Base, SandboxConditionalKeepalive, SandboxKeepaliveAttempt, SandboxKeepaliveRules,
+    SandboxRequest, SandboxResource, User, utcnow,
+)
 from backend.worker import SandboxWorker
 
 
@@ -78,6 +83,164 @@ def test_oauth_state_is_required_and_cannot_be_reused(client, monkeypatch):
     assert profile["login"] == "owner"
     assert profile["authorization_status"] == "not_implemented"
     assert not profile["copilot_authorized"]
+
+
+def test_admin_can_save_ordered_domain_rules_with_version_and_atomic_audit(app, client, monkeypatch):
+    path = "/api/v1/admin/keepalive/rules"
+    engine = app.extensions["db_engine"]
+    initial = [{"host": "api.enterprise.githubcopilot.com", "enabled": True}]
+    with Session(engine) as session, session.begin():
+        session.add(SandboxKeepaliveRules(id=1, version=1, rules=initial, updated_at=utcnow()))
+    enabled = [{"host": " Custom.Example ", "enabled": True},
+               {"host": "telemetry.enterprise.githubcopilot.com", "enabled": True}, initial[0]]
+    body = {"expected_version": 1, "rules": enabled}
+    assert client.get(path).status_code == 401
+    assert client.put(path, json=body).status_code == 401
+    owner = login(client, monkeypatch)
+    assert client.get(path).status_code == 403
+    assert client.put(path, json=body, headers={"X-CSRF-Token": owner["csrf"]}).status_code == 403
+    admin = login(client, monkeypatch, login="reviewer", github_id=100)
+    headers = {"X-CSRF-Token": admin["csrf"]}
+    assert client.put(path, json=body).status_code == 403
+    for invalid in (
+        [{"host": bad, "enabled": True}] for bad in
+        ("https://example.com", "example.com/a", "*.example.com", "example.com:443",
+         "example.com.", "127.0.0.1", "\u212a.example", "a" * 64 + ".example")
+    ):
+        assert client.put(path, json={**body, "rules": invalid}, headers=headers).status_code == 400
+    assert client.put(path, json={**body, "rules": [
+        initial[0], {"host": "API.ENTERPRISE.GITHUBCOPILOT.COM ", "enabled": False},
+    ]}, headers=headers).status_code == 400
+    assert client.put(path, json={**body, "rules": [
+        {"host": f"host{n}.example", "enabled": True} for n in range(51)
+    ]}, headers=headers).status_code == 400
+    assert client.get(path).json["rules"] == initial
+
+    def fail_audit(_conn, _cursor, statement, parameters, _context, _executemany):
+        if statement.startswith("INSERT INTO audit_events"):
+            raise OperationalError(statement, parameters, RuntimeError("synthetic unavailable"), hide_parameters=True)
+
+    event.listen(engine, "before_cursor_execute", fail_audit)
+    try:
+        assert client.put(path, json=body, headers=headers).status_code == 503
+    finally:
+        event.remove(engine, "before_cursor_execute", fail_audit)
+    assert client.get(path).json["version"] == 1
+    saved = client.put(path, json=body, headers=headers)
+    assert saved.status_code == 200 and saved.json["version"] == 2
+    canonical = [{"host": "custom.example", "enabled": True}, *enabled[1:]]
+    assert saved.json["rules"] == canonical
+    assert saved.headers["Cache-Control"] == "no-store"
+    assert "Cookie" in saved.headers["Vary"]
+    assert client.put(path, json={**body, "rules": []}, headers=headers).status_code == 409
+    assert client.get(path).json == saved.json
+    with Session(engine) as session:
+        entry = session.scalars(select(AuditEntry).where(AuditEntry.action == "keepalive_rules_updated")).one()
+        assert entry.actor.login == "reviewer"
+        assert json.loads(entry.reason) == {
+            "old_version": 1, "new_version": 2, "old_rules": initial, "new_rules": canonical,
+        }
+
+
+def test_admin_keepalive_config_and_history_are_private_and_isolated(app, client, monkeypatch):
+    with Session(app.extensions["db_engine"]) as session:
+        owner = User(github_id=2222, login="ordinary")
+        session.add(owner)
+        session.flush()
+        resources = []
+        now = utcnow()
+        for suffix in ("one", "two"):
+            req = SandboxRequest(user_id=owner.id, status="approved", purpose="build",
+                                 environment_name=f"env-{suffix}")
+            session.add(req)
+            session.flush()
+            resource = SandboxResource(request_id=req.id, owner_user_id=owner.id,
+                                       environment_name=f"env-{suffix}", azure_sandbox_id=f"azure-{suffix}",
+                                       provisioning_status="completed")
+            session.add(resource)
+            session.flush()
+            resources.append(resource.id)
+            session.add(SandboxConditionalKeepalive(
+                resource_id=resource.id, status="active", interval_seconds=180,
+                enabled_at=now, configured_at=now, next_check_at=now + timedelta(seconds=180),
+            ))
+        for n, (resource, age, status) in enumerate((
+            (resources[0], timedelta(days=90), "succeeded"),
+            (resources[0], timedelta(hours=1), "unknown"),
+            (resources[0], timedelta(days=90, seconds=2), "failed"),
+            (resources[1], timedelta(hours=1), "failed"),
+        )):
+            moment = now - age
+            session.add(SandboxKeepaliveAttempt(
+                id=f"test-attempt-{n}", cycle_id=f"test-cycle-{n}", resource_id=resource,
+                sandbox_id_snapshot="azure-one" if resource == resources[0] else "azure-two",
+                created_at=moment, recorded_at=moment, window_start_at=moment,
+                window_end_at=moment, interval_seconds=180, status=status,
+                matched_host="telemetry.enterprise.githubcopilot.com" if n == 0 else "custom.example",
+                decision_type="denied" if n == 0 else "allowed", rule_version=None if n == 0 else 2,
+            ))
+        session.commit()
+    plans_url = "/api/v1/admin/keepalive/sandboxes"
+    history_url = "/api/v1/admin/keepalive/attempts"
+    patch_url = f"{plans_url}/{resources[0]}"
+    assert client.get(plans_url).status_code == 401
+    assert client.get(history_url).status_code == 401
+    login(client, monkeypatch, login="ordinary", github_id=2222)
+    assert client.get(plans_url).status_code == 403
+    assert client.get(history_url).status_code == 403
+    assert client.patch(patch_url, json={"interval_seconds": 150, "expected_generation": 0}).status_code == 403
+    admin = login(client, monkeypatch, login="reviewer", github_id=100)
+    monkeypatch.setattr("backend.app.utcnow", lambda: now)
+    assert client.get(plans_url).headers["X-Total-Count"] == "2"
+    assert client.get(history_url, query_string={"resource_id": resources[0],
+                                                   "from": (now - timedelta(days=89)).isoformat()}).json[0]["status"] == "unknown"
+    for bad in (149, 601, 150.1, True, "150"):
+        result = client.patch(patch_url, json={"interval_seconds": bad, "expected_generation": 0},
+                              headers={"X-CSRF-Token": admin["csrf"]})
+        assert result.status_code == 400
+    assert client.patch(patch_url, json={"interval_seconds": 150, "expected_generation": 0}).status_code == 403
+    updated = client.patch(patch_url, json={"interval_seconds": 150, "expected_generation": 0},
+                           headers={"X-CSRF-Token": admin["csrf"]})
+    assert updated.status_code == 200 and updated.json["generation"] == 1
+    assert client.patch(patch_url, json={"interval_seconds": 600, "expected_generation": 0},
+                        headers={"X-CSRF-Token": admin["csrf"]}).status_code == 409
+    result = client.get(plans_url)
+    assert {row["id"]: row["interval_seconds"] for row in result.json} == {
+        resources[0]: 150, resources[1]: 180,
+    }
+    assert result.headers["Cache-Control"] == "no-store"
+    assert "Cookie" in result.headers["Vary"]
+    history = client.get(history_url, query_string={"resource_id": resources[0]})
+    assert all(row["resource_id"] == resources[0] for row in history.json)
+    assert all(row["id"] != "test-attempt-2" for row in history.json)
+    assert {row["id"] for row in history.json} == {"test-attempt-0", "test-attempt-1"}
+    assert {row["id"]: (row["matched_host"], row["decision_type"], row["rule_version"]) for row in history.json} == {
+        "test-attempt-0": ("telemetry.enterprise.githubcopilot.com", "denied", None),
+        "test-attempt-1": ("custom.example", "allowed", 2),
+    }
+    assert history.headers["X-Total-Count"] == str(len(history.json))
+    for query in ({"from": "yesterday"}, {"to": "2026-01-01"}, {"limit": "-1"}):
+        assert client.get(history_url, query_string=query).status_code == 400
+    with Session(app.extensions["db_engine"]) as session:
+        original = session.get(SandboxResource, resources[0])
+        session.get(SandboxConditionalKeepalive, original.id).last_outcome = "identity_unverified"
+        request = SandboxRequest(user_id=original.owner_user_id, status="approved", purpose="build",
+                                 environment_name="env-awaiting")
+        session.add(request)
+        session.flush()
+        pending = SandboxResource(request_id=request.id, owner_user_id=original.owner_user_id,
+                                  environment_name="env-awaiting", azure_sandbox_id="azure-awaiting",
+                                  provisioning_status="completed")
+        session.add(pending)
+        session.flush()
+        pending_id = pending.id
+        session.commit()
+    rows = {row["id"]: row for row in client.get(plans_url).json}
+    assert rows[pending_id]["status"] == "pending_enrollment"
+    assert rows[pending_id]["interval_seconds"] is None
+    assert rows[resources[0]]["status"] == "identity_unverified"
+    assert client.patch(patch_url, json={"interval_seconds": 600, "expected_generation": 1},
+                        headers={"X-CSRF-Token": admin["csrf"]}).status_code == 409
 
 
 def test_oauth_failure_diagnostics_do_not_log_query_secrets(client, caplog):
