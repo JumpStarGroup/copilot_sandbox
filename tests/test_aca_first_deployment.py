@@ -218,7 +218,7 @@ def test_first_migration_creates_current_schema_and_refuses_a_second_run(monkeyp
     engine = migration_engine(monkeypatch, tmp_path)
     cloud_first.migrate()
     assert set(inspect(engine).get_table_names()) == set(Base.metadata.tables) | {"alembic_version"}
-    assert "First database migration succeeded at revision 0004_pat_credential." in capsys.readouterr().out
+    assert "First database migration succeeded at revision 0009_keepalive_rules." in capsys.readouterr().out
     with pytest.raises(cloud_first.ConfigurationError, match="not empty"):
         cloud_first.migrate()
     engine.dispose()
@@ -280,8 +280,8 @@ def test_compiled_apps_keep_ingress_identities_and_secrets_separate(compiled_tem
         assert arm["parameters"][name]["type"].lower() == "securestring"
         assert "defaultValue" not in arm["parameters"][name]
     resources = {resource["name"]: resource for resource in arm["resources"]}
-    assert set(resources) == {"ca-sandbox-api", "ca-sandbox-worker", "ca-sandbox-web"}
-    api, worker, web = (resources[f"ca-sandbox-{name}"] for name in ("api", "worker", "web"))
+    assert set(resources) == {"ca-sandbox-api", "ca-sandbox-worker", "ca-sandbox-keepalive", "ca-sandbox-web"}
+    api, worker, keepalive, web = (resources[f"ca-sandbox-{name}"] for name in ("api", "worker", "keepalive", "web"))
     assert api["properties"]["configuration"]["ingress"]["external"] is False
     assert web["properties"]["configuration"]["ingress"]["external"] is True
     assert web["properties"]["configuration"]["ingress"]["allowInsecure"] is False
@@ -289,7 +289,8 @@ def test_compiled_apps_keep_ingress_identities_and_secrets_separate(compiled_tem
     assert worker["properties"]["template"]["scale"] == {"minReplicas": 1, "maxReplicas": 1}
     assert {item["name"] for item in worker["properties"]["configuration"]["secrets"]} == {"app-database-url"}
     assert "secrets" not in web["properties"]["configuration"]
-    assert len({json.dumps(item["identity"]) for item in (api, worker, web)}) == 3
+    assert len({json.dumps(item["identity"]) for item in (api, worker, keepalive, web)}) == 4
+    assert web["properties"]["template"]["scale"]["minReplicas"] == 0
     for app in (api, worker):
         container = app["properties"]["template"]["containers"][0]
         assert container["image"] == "[parameters('backendImage')]"
@@ -299,18 +300,26 @@ def test_compiled_apps_keep_ingress_identities_and_secrets_separate(compiled_tem
     assert "mysql-bootstrap-admin" not in json.dumps(arm)
 
 
-def test_compiled_worker_keepalive_shares_identity_and_database(compiled_templates):
+def test_compiled_keepalive_has_independent_identity_and_private_http_probes(compiled_templates):
     arm = compiled_templates["apps"]
     worker = next(resource for resource in arm["resources"] if resource["name"] == "ca-sandbox-worker")
     containers = worker["properties"]["template"]["containers"]
-    assert [container["name"] for container in containers] == ["worker", "keepalive"]
-    keepalive = containers[1]
+    assert [container["name"] for container in containers] == ["worker"]
+    app = next(resource for resource in arm["resources"] if resource["name"] == "ca-sandbox-keepalive")
+    keepalive, = app["properties"]["template"]["containers"]
+    assert keepalive["name"] == "keepalive"
+    assert "ingress" not in app["properties"]["configuration"]
+    assert app["properties"]["template"]["scale"]["minReplicas"] == 1
+    assert keepalive["probes"] == "[variables('backgroundProbes')]"
+    probe_loop = next(item for item in arm["variables"]["copy"] if item["name"] == "backgroundProbes")
+    assert probe_loop["input"]["httpGet"] == {"path": "/readyz", "port": 8081, "scheme": "HTTP"}
+    assert "exec" not in probe_loop["input"]
     assert keepalive["command"] == ["python", "-m", "backend.keepalive"]
     assert "variables('databaseEnv')" in keepalive["env"]
     assert "variables('azureEnv')" in keepalive["env"]
     worker_identity = containers[0]["env"].split("createObject('name', 'AZURE_MANAGED_IDENTITY_CLIENT_ID'", 1)[1].split(".clientId", 1)[0]
     keepalive_identity = keepalive["env"].split("createObject('name', 'AZURE_MANAGED_IDENTITY_CLIENT_ID'", 1)[1].split(".clientId", 1)[0]
-    assert worker_identity == keepalive_identity
+    assert worker_identity != keepalive_identity
     assert "parameters('keepaliveEnabled')" in keepalive["env"]
     assert arm["parameters"]["keepaliveEnabled"]["defaultValue"] is False
     assert {secret["name"] for secret in worker["properties"]["configuration"]["secrets"]} == {"app-database-url"}
@@ -411,7 +420,7 @@ function global:az {
     if ($call -like 'mysql flexible-server parameter show *') { return '"ON"' }
     if ($call -like 'acr show *') { return (@{id="$global:Scope/providers/Microsoft.ContainerRegistry/registries/acrsandbox286c0155";host='acrsandbox286c0155.azurecr.io';admin=$false} | ConvertTo-Json) }
     if ($call -like 'containerapp list *') {
-        if ($global:Phase -eq 'verify') { return '["ca-sandbox-api","ca-sandbox-worker","ca-sandbox-web"]' }
+        if ($global:Phase -eq 'verify') { return '["ca-sandbox-api","ca-sandbox-worker","ca-sandbox-keepalive","ca-sandbox-web"]' }
         if ($global:Mode -eq 'existing-app') { return '["ca-sandbox-worker"]' }; return '[]'
     }
     if ($call -like 'identity list *' -or $call -like 'containerapp job list *') { return '[]' }
@@ -467,7 +476,7 @@ function global:az {
         if ($global:Mode -eq 'changed-source') { $hash = 'wrong-hash' }
         $job = @{
             state='Succeeded';modified='2026-12-01T06:30:00Z';environmentId="$global:Scope/providers/Microsoft.App/managedEnvironments/cae-sandbox-sea"
-            tags=@{sourceHash=$hash;webDigest=$global:WebDigest;migrationRevision='0004_pat_credential'}
+            tags=@{sourceHash=$hash;webDigest=$global:WebDigest;migrationRevision='0009_keepalive_rules'}
             identities=@{"$global:Scope/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sandbox-migration"=@{}}
             config=@{triggerType='Manual';replicaRetryLimit=0;replicaTimeout=600;manualTriggerConfig=@{parallelism=1;replicaCompletionCount=1};secrets=@(@{name='migration-database-url'})}
             containers=@(@{name='migration';image="acrsandbox286c0155.azurecr.io/sandbox-backend@$global:Digest";command=@('python','-m','backend.cloud_first');args=@('migrate');env=@(@{name='DATABASE_URL';secretRef='migration-database-url'},@{name='DATABASE_TLS_REQUIRED';value='true'})})

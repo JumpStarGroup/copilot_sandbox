@@ -1,0 +1,17 @@
+name: Publish formal Release to ACA test
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  aca-test:
+    if: github.repository == 'JumpStarGroup/copilot_sandbox' && github.event.release.draft == false && github.event.release.prerelease == false
+    uses: JumpStarGroup/copilot_sandbox/.github/workflows/aca-release-trusted.yml@REPLACE_WITH_REVIEWED_FULL_SHA
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+      id-token: write

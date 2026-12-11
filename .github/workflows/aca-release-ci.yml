@@ -1,0 +1,36 @@
+name: ACA release candidate CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/aca-ci"
+          "$RUNNER_TEMP/aca-ci/bin/python" -m pip install -r requirements.txt
+          "$RUNNER_TEMP/aca-ci/bin/python" -m pytest -q -p no:cacheprovider \
+            tests/test_api.py tests/test_worker.py tests/test_migrations.py tests/test_aca_release.py
+  web:
+    name: Web build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          npm ci --prefix frontend --no-audit --no-fund
+          npm --prefix frontend run build

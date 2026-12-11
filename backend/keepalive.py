@@ -387,7 +387,8 @@ class ConditionalKeepaliveWorker:
         return True
 
 
-def maintain_history(engine, *, now: datetime | None = None, batch_size: int = 100) -> int:
+def maintain_history(engine, *, now: datetime | None = None, batch_size: int = 100,
+                     preserve_unknown: bool = False) -> int:
     now = now or utcnow()
     with Session(engine) as session:
         expired = session.scalars(select(Attempt).where(
@@ -401,7 +402,8 @@ def maintain_history(engine, *, now: datetime | None = None, batch_size: int = 1
         session.flush()
         ids = session.scalars(select(Attempt.id).where(
             Attempt.recorded_at < now - RETENTION,
-            Attempt.status.in_(("not_sent", "unknown", "succeeded", "failed")),
+            Attempt.status.in_(("not_sent", "succeeded", "failed") if preserve_unknown
+                               else ("not_sent", "unknown", "succeeded", "failed")),
         ).order_by(Attempt.recorded_at, Attempt.id).limit(batch_size)).all()
         if ids:
             session.execute(delete(Attempt).where(Attempt.id.in_(ids)))
@@ -410,6 +412,9 @@ def maintain_history(engine, *, now: datetime | None = None, batch_size: int = 1
 
 
 def main():
+    from .aca_readiness import Readiness, enabled as readiness_enabled
+    from .aca_release_gate import activity, enabled as gate_enabled, verify_gate
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--healthcheck", action="store_true")
     args = parser.parse_args()
@@ -433,14 +438,28 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     worker = ConditionalKeepaliveWorker(engine, client, worker_id=f"{socket.gethostname()}-{uuid4()}",
                                         enabled=enabled)
+    required = gate_enabled()
+    if required:
+        verify_gate(engine)
+    readiness = Readiness() if required or readiness_enabled() else None
     last_cleanup = None
     while True:
         now = utcnow()
         if last_cleanup is None or now - last_cleanup >= timedelta(hours=24):
-            while maintain_history(engine, now=now):
-                pass
-            last_cleanup = now
-        if not worker.run_once():
+            while True:
+                with activity(engine, "keepalive", required) as allowed:
+                    remaining = maintain_history(engine, now=now, preserve_unknown=required) if allowed else 0
+                if not remaining:
+                    if allowed:
+                        last_cleanup = now
+                    break
+        with activity(engine, "keepalive", required) as allowed:
+            if readiness:
+                readiness.working()
+            worked = allowed and worker.run_once()
+        if readiness:
+            readiness.healthy()
+        if not worked:
             time.sleep(2)
 
 

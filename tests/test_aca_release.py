@@ -1,0 +1,862 @@
+import base64
+import hashlib
+import io
+import json
+import zipfile
+from dataclasses import asdict, replace
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, event, inspect, text
+
+from backend import cloud_release
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def release_modules(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts" / "azure"))
+    import aca_release
+    import release_gate
+
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.txt"))
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    return aca_release, release_gate
+
+
+def notes(source="0004_pat_credential", target="0007_wechat_attempts", mode="maintenance"):
+    return (f"## Features\nNew features\n## Fixes\nNone\n## Migration and downtime\n"
+            f"Mode: {mode}\nSchema: {source} -> {target}\n"
+            "Window: 2026-01-01T09:00:00Z to 2099-01-01T10:00:00Z\n")
+
+
+def configure_release_environment(monkeypatch, target):
+    values = {
+        "ACA_RELEASE_GITHUB_ENVIRONMENT_ID": target["github_environment_id"],
+        "ACA_RELEASE_AZURE_CLIENT_ID": target["client"],
+        "ACA_RELEASE_AZURE_TENANT_ID": target["tenant"],
+        "ACA_RELEASE_OIDC_SUBJECT": target["oidc_subject"],
+        "ACA_RELEASE_ACA_ENVIRONMENT_ID": target["environment"],
+        "ACA_RELEASE_REGISTRY_ID": target["registry"],
+        "ACA_RELEASE_MIGRATION_JOB_ID": target["job"],
+        "ACA_RELEASE_API_ID": target["apps"]["api"],
+        "ACA_RELEASE_WORKER_ID": target["apps"]["worker"],
+        "ACA_RELEASE_KEEPALIVE_ID": target["apps"]["keepalive"],
+        "ACA_RELEASE_WEB_ID": target["apps"]["web"],
+        "ACA_RELEASE_MYSQL_HOST": target["mysql_host"],
+    }
+    for key, value in values.items():
+        monkeypatch.setenv(key, str(value))
+
+
+def test_trusted_workflow_maps_all_split_values_only_to_both_release_steps():
+    workflow = (ROOT / ".github" / "workflows" / "aca-release-trusted.yml").read_text(encoding="utf-8")
+    candidate_job = workflow.split("  publish:", 1)[0]
+    assert "ACA_RELEASE_" not in candidate_job
+    expected = {
+        "ACA_RELEASE_GITHUB_ENVIRONMENT_ID": "vars",
+        "ACA_RELEASE_AZURE_CLIENT_ID": "secrets",
+        "ACA_RELEASE_AZURE_TENANT_ID": "secrets",
+        "ACA_RELEASE_OIDC_SUBJECT": "secrets",
+        "ACA_RELEASE_ACA_ENVIRONMENT_ID": "secrets",
+        "ACA_RELEASE_REGISTRY_ID": "secrets",
+        "ACA_RELEASE_MIGRATION_JOB_ID": "secrets",
+        "ACA_RELEASE_API_ID": "secrets",
+        "ACA_RELEASE_WORKER_ID": "secrets",
+        "ACA_RELEASE_KEEPALIVE_ID": "secrets",
+        "ACA_RELEASE_WEB_ID": "secrets",
+        "ACA_RELEASE_MYSQL_HOST": "secrets",
+    }
+    for key, source in expected.items():
+        expression = f"{key}: ${{{{ {source}.{key} }}}}"
+        assert workflow.count(expression) == 2
+    assert "ACA_RELEASE_TARGET:" not in workflow
+
+
+@pytest.mark.parametrize("scenario, error", (
+    ("formal", None), ("prerelease", "not_a_formal_release"), ("edited", "not_a_formal_release"),
+    ("draft", "not_a_formal_release"), ("push", "not_a_formal_release"), ("moved", "tag_commit_mismatch"),
+    ("mutable", "release_changed_or_mutable"), ("diverged", "candidate_not_on_protected_main"),
+    ("skipped_ci", "main_ci_job_not_successful"),
+))
+def test_candidate_requires_current_formal_release_and_ci_on_fixed_main_commit(release_modules, monkeypatch, tmp_path,
+                                                                       scenario, error):
+    _, gate = release_modules
+    tag, sha, main = "v1.4.0", "a" * 40, "b" * 40
+    release = {"id": 10, "tag_name": tag, "draft": scenario == "draft", "prerelease": scenario == "prerelease"}
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps({"repository": {"full_name": gate.REPO}, "release": release,
+                                "action": "edited" if scenario == "edited" else "published"}), encoding="utf-8")
+    for key, value in {"GITHUB_EVENT_NAME": "push" if scenario == "push" else "release",
+                       "GITHUB_EVENT_PATH": str(path), "GITHUB_REF": f"refs/tags/{tag}", "GITHUB_SHA": sha}.items():
+        monkeypatch.setenv(key, value)
+    api = {
+        "/releases/10": release | {"immutable": scenario != "mutable", "published_at": "2026-01-01", "body": notes()},
+        f"/git/ref/tags/{tag}": {"object": {"type": "tag", "sha": "c" * 40}},
+        f"/git/tags/{'c' * 40}": {"object": {"type": "commit", "sha": main if scenario == "moved" else sha}},
+        "/branches/main": {"protected": True, "commit": {"sha": main}},
+        f"/compare/{sha}...{main}?per_page=1": {
+            "status": "diverged" if scenario == "diverged" else "ahead",
+            "base_commit": {"sha": sha}, "merge_base_commit": {"sha": sha},
+        },
+        f"/actions/workflows/aca-release-ci.yml/runs?head_sha={sha}&event=push&branch=main&per_page=1": {
+            "workflow_runs": [{"id": 22, "run_attempt": 1, "path": f"{gate.REPO}/.github/workflows/aca-release-ci.yml@main",
+                               "head_sha": sha, "head_branch": "main", "event": "push", "conclusion": "success",
+                               "head_repository": {"full_name": gate.REPO}}],
+        },
+        "/actions/runs/22/attempts/1/jobs?per_page=100": {"jobs": [
+            {"name": "Backend checks", "conclusion": "skipped" if scenario == "skipped_ci" else "success"},
+            {"name": "Web build", "conclusion": "success"},
+        ]},
+    }
+    monkeypatch.setattr(gate, "github", api.__getitem__)
+    if error:
+        with pytest.raises(gate.ReleaseError, match=error):
+            gate.candidate()
+    else:
+        selected, plan = gate.candidate()
+        assert selected == gate.Candidate(tag, sha, "10")
+        assert plan.mode == "maintenance"
+
+
+@pytest.mark.parametrize(("status", "comment", "reviewer", "attempt", "ok"), (
+    ("rejected", "", 5, "1", False),
+    ("approved", "", 1, "1", False),
+    ("approved", "", 5, "1", True),
+    ("approved", "approve 42/1", 5, "2", False),
+    ("approved", "approve 42/2", 5, "2", True),
+))
+def test_approval_is_independent_and_reused_approval_cannot_unlock_rerun(release_modules, monkeypatch,
+                                                                     status, comment, reviewer, attempt, ok):
+    _, gate = release_modules
+    api = {
+        "/environments/aca-test": {
+            "id": 30, "deployment_branch_policy": {"custom_branch_policies": True, "protected_branches": False},
+            "can_admins_bypass": False,
+            "protection_rules": [{"type": "required_reviewers", "prevent_self_review": True,
+                                  "reviewers": [{"type": "User", "reviewer": {"id": uid}} for uid in (1, 5)]}],
+        },
+        "/environments/aca-test/deployment-branch-policies?per_page=100": {
+            "total_count": 1, "branch_policies": [{"type": "tag", "name": "v*"}],
+        },
+        f"/actions/runs/42/attempts/{attempt}": {"id": 42, "run_attempt": int(attempt),
+                                                "actor": {"id": 1}, "triggering_actor": {"id": 2}},
+        "/actions/runs/42/approvals": [{"state": status, "comment": comment, "user": {"type": "User", "id": reviewer},
+                                        "environments": [{"id": 30}]}],
+    }
+    monkeypatch.setattr(gate, "github", api.__getitem__)
+    if ok:
+        gate.approval("42", attempt, "30", maintenance=False)
+    else:
+        with pytest.raises(gate.ReleaseError, match="independent_approval_not_proven"):
+            gate.approval("42", attempt, "30", maintenance=False)
+
+
+@pytest.mark.parametrize("scenario", ("rejected", "notes_edited"))
+def test_unapproved_or_changed_candidate_never_reaches_azure(
+        release_modules, release_target, monkeypatch, scenario):
+    aca, gate = release_modules
+    target, *_ = release_target
+    selected = gate.Candidate("v1.4.0", "a" * 40, "10")
+    plan = gate.cutover(notes())
+    monkeypatch.setattr(aca, "candidate", lambda: (selected, plan))
+    monkeypatch.setattr(aca.sys, "argv", ["aca_release.py", "prepare"])
+    monkeypatch.setenv("APPROVAL_CANDIDATE_SHA", selected.sha)
+    monkeypatch.setenv("APPROVAL_NOTES_HASH", plan.notes_hash if scenario == "rejected" else "b" * 64)
+    configure_release_environment(monkeypatch, target)
+
+    def rejected(*args, **kwargs):
+        raise gate.ReleaseError("independent_approval_not_proven")
+
+    monkeypatch.setattr(aca, "approval", rejected)
+    monkeypatch.setattr(aca, "Azure", lambda _: pytest.fail("No Azure before approval"))
+    with pytest.raises(SystemExit, match=("independent_approval_not_proven" if scenario == "rejected"
+                                         else "approved_candidate_mismatch")):
+        aca.main()
+
+
+@pytest.mark.parametrize("scope", ("other_workflow", "weak_subject", "pinned"))
+def test_azure_login_depends_on_actual_pinned_workflow_identity(release_modules, monkeypatch, scope):
+    aca, gate = release_modules
+    sha = "a" * 40
+    ref = f"{gate.WORKFLOW}@{sha}"
+    if scope == "other_workflow":
+        ref = ref.replace("trusted", "untrusted")
+    sub = f"repo:JumpStarGroup@11/copilot_sandbox@22:environment:aca-test:event_name:release:job_workflow_ref:{ref}"
+    if scope == "weak_subject":
+        sub = sub.split(":event_name")[0]
+    claims = {"sub": sub, "iss": "https://token.actions.githubusercontent.com", "aud": "api://AzureADTokenExchange",
+              "event_name": "release", "run_id": "42", "run_attempt": "1", "ref": "refs/tags/v1.0.0",
+              "job_workflow_sha": sha, "job_workflow_ref": ref, "repository": gate.REPO, "environment": "aca-test"}
+    jwt = "mock." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".mock"
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://pipelines.actions.githubusercontent.com/test?x=1")
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "test-only")
+    monkeypatch.setenv("GITHUB_REF", "refs/tags/v1.0.0")
+    monkeypatch.setattr(aca, "exchange", lambda *a, **kw: (200, {}, json.dumps({"value": jwt}).encode()))
+    commands = []
+    monkeypatch.setattr(aca, "executable", commands.append)
+    target = {"oidc_subject": sub, "client": "client", "tenant": "tenant"}
+    if scope == "pinned":
+        aca.login(target, sha)
+        assert len(commands) == 1 and "--federated-token" in commands[0]
+    else:
+        with pytest.raises(gate.ReleaseError, match="oidc_claim_mismatch"):
+            aca.login(target, sha)
+        assert not commands
+
+
+def test_checkpoint_blocks_in_flight_stale_and_unknown_replays(release_modules, monkeypatch):
+    aca, gate = release_modules
+    newer = gate.Candidate("v1.10.0", "a" * 40, "2")
+    older = gate.Candidate("v1.9.0", "b" * 40, "3")
+    interrupted = aca.Checkpoint("upgrade", newer, "42", "1", "1")
+    with pytest.raises(gate.ReleaseError, match="stale_release"):
+        interrupted.decision(older, "43", "1")
+    with pytest.raises(gate.ReleaseError, match="reconciliation_required"):
+        interrupted.decision(newer, "42", "2")
+    with pytest.raises(gate.ReleaseError, match="reconciliation_required"):
+        interrupted.decision(replace(newer, tag="v2.0.0"), "43", "1")
+    assert replace(interrupted, stage="retryable").decision(newer, "42", "2") == "resume"
+    verified = replace(interrupted, stage="verified", digests=("sha256:" + "d" * 64, "sha256:" + "e" * 64))
+    assert aca.Checkpoint.parse(verified.encode()) == verified
+    assert verified.decision(newer, "42", "3") == "verify"
+    monkeypatch.setattr(aca, "ancestor", lambda previous, desired: False)
+    with pytest.raises(gate.ReleaseError, match="stale_release_commit"):
+        verified.decision(replace(older, tag="v2.0.0"), "45", "1")
+
+
+@pytest.fixture
+def release_target(release_modules, monkeypatch):
+    aca, _ = release_modules
+    tenant = "00000000-0000-0000-0000-000000000001"
+    scope = f"/subscriptions/{tenant}/resourceGroups/release-test/providers"
+    target = {
+        "github_environment_id": 30, "client": tenant, "tenant": tenant, "oidc_subject": "synthetic",
+        "environment": f"{scope}/Microsoft.App/managedEnvironments/release",
+        "registry": f"{scope}/Microsoft.ContainerRegistry/registries/testrelease",
+        "job": f"{scope}/Microsoft.App/jobs/migration", "mysql_host": "example.mysql.database.azure.com",
+        "apps": {name: f"{scope}/Microsoft.App/containerApps/test-{name}" for name in aca.APPS},
+    }
+    host = "testrelease.azurecr.io"
+    identity = f"{scope}/Microsoft.ManagedIdentity/userAssignedIdentities/test-pull"
+    records = {
+        target["registry"]: {"id": target["registry"], "properties": {"loginServer": host, "adminUserEnabled": False}},
+        target["job"]: {
+            "id": target["job"], "identity": {"type": "UserAssigned", "userAssignedIdentities": {identity: {}}},
+            "properties": {"environmentId": target["environment"], "provisioningState": "Succeeded",
+                           "configuration": {"triggerType": "Manual", "replicaRetryLimit": 0, "replicaTimeout": 600,
+                                             "manualTriggerConfig": {"parallelism": 1, "replicaCompletionCount": 1},
+                                             "secrets": [{"name": "migration-database-url"}],
+                                             "registries": [{"identity": identity, "server": host}]},
+                           "template": {"containers": [{"name": "migration", "env": [
+                               {"name": "DATABASE_URL", "secretRef": "migration-database-url"}],
+                           }]}}
+        },
+        target["job"] + "/executions": {"value": []},
+    }
+    for (name, path), seed in zip(target["apps"].items(), "abec", strict=True):
+        image = aca.image_ref(host, name, "sha256:" + seed * 64)
+        revision = f"test-{name}--baseline"
+        template = {"containers": [{"name": name, "image": image}], "scale": {"minReplicas": 2}}
+        container = template["containers"][0]
+        if name != "web":
+            container["env"] = [{"name": "ACA_RELEASE_GATE_REQUIRED", "value": "true"},
+                                {"name": "CONDITIONAL_KEEPALIVE_ENABLED", "value": "false"}]
+        if name in aca.BACKGROUND:
+            container["probes"] = [{"type": kind, "httpGet": {"path": "/readyz", "port": 8081}}
+                                   for kind in ("Startup", "Readiness")]
+        records[path] = {"id": path, "properties": {
+            "environmentId": target["environment"], "provisioningState": "Succeeded", "runningStatus": "Running",
+            "configuration": {"activeRevisionsMode": "Single", "ingress": None if name in aca.BACKGROUND else {
+                "external": name == "web", "allowInsecure": False, "fqdn": "web.example.azurecontainerapps.io",
+            }},
+            "latestRevisionName": revision, "latestReadyRevisionName": revision, "template": template,
+        }}
+        records[path + "/revisions"] = {"value": [{"name": revision, "properties": {
+            "active": True, "provisioningState": "Provisioned", "runningState": "Running", "replicas": 2,
+            "trafficWeight": 100, "healthState": "Healthy", "template": template,
+        }}]}
+    tag_path = target["apps"]["web"] + "/providers/Microsoft.Resources/tags/default"
+    records[tag_path] = {"properties": {"tags": {}}}
+    writes, probes = [], []
+
+    def arm(self, path, version=aca.APP_API, *, method="GET", payload=None):
+        if method != "GET":
+            writes.append((path, method, payload))
+            assert path == tag_path and payload["operation"] == "Merge"
+            records[path]["properties"]["tags"].update(payload["properties"]["tags"])
+        return records[path]
+
+    def exchange(url, **kwargs):
+        assert url in {"https://web.example.azurecontainerapps.io/", "https://web.example.azurecontainerapps.io/api/health"}
+        probes.append(url)
+        return 200, {}, b'{"status":"ok","database":"ok"}'
+
+    monkeypatch.setattr(aca.Azure, "arm", arm)
+    monkeypatch.setattr(aca, "exchange", exchange)
+    return target, records, records[tag_path]["properties"]["tags"], writes, probes
+
+
+def test_split_environment_configuration_reconstructs_existing_target(release_modules, release_target, monkeypatch):
+    aca, _ = release_modules
+    target, *_ = release_target
+    configure_release_environment(monkeypatch, target)
+
+    assert aca.release_target_from_environment() == target
+
+
+@pytest.mark.parametrize(("key", "value", "error"), (
+    ("ACA_RELEASE_AZURE_TENANT_ID", "", "release_config_missing"),
+    ("ACA_RELEASE_OIDC_SUBJECT", "   ", "release_config_missing"),
+    ("ACA_RELEASE_GITHUB_ENVIRONMENT_ID", "not-a-number", "release_config_invalid"),
+    ("ACA_RELEASE_AZURE_CLIENT_ID", "not-a-guid", "release_config_invalid"),
+    ("ACA_RELEASE_REGISTRY_ID", "synthetic-invalid-value", "release_config_invalid"),
+    ("ACA_RELEASE_MYSQL_HOST", "synthetic-invalid-value", "release_config_invalid"),
+    ("ACA_RELEASE_OIDC_SUBJECT", "synthetic\ninvalid", "release_config_invalid"),
+))
+def test_split_environment_configuration_rejects_missing_or_invalid_values_without_echo(
+        release_modules, release_target, monkeypatch, key, value, error):
+    aca, _ = release_modules
+    target, *_ = release_target
+    configure_release_environment(monkeypatch, target)
+    monkeypatch.setenv(key, value)
+
+    with pytest.raises(aca.ReleaseError, match=error) as failure:
+        aca.release_target_from_environment()
+    assert key in str(failure.value)
+    assert not value or value not in str(failure.value)
+
+
+@pytest.mark.parametrize("key", (
+    "ACA_RELEASE_GITHUB_ENVIRONMENT_ID", "ACA_RELEASE_AZURE_CLIENT_ID", "ACA_RELEASE_AZURE_TENANT_ID",
+    "ACA_RELEASE_OIDC_SUBJECT", "ACA_RELEASE_ACA_ENVIRONMENT_ID", "ACA_RELEASE_REGISTRY_ID",
+    "ACA_RELEASE_MIGRATION_JOB_ID", "ACA_RELEASE_API_ID", "ACA_RELEASE_WORKER_ID", "ACA_RELEASE_KEEPALIVE_ID",
+    "ACA_RELEASE_WEB_ID", "ACA_RELEASE_MYSQL_HOST",
+))
+def test_each_split_environment_value_is_required(release_modules, release_target, monkeypatch, key):
+    aca, _ = release_modules
+    target, *_ = release_target
+    configure_release_environment(monkeypatch, target)
+    monkeypatch.delenv(key)
+
+    with pytest.raises(aca.ReleaseError, match=f"release_config_missing_{key}"):
+        aca.release_target_from_environment()
+
+
+def test_legacy_json_does_not_fallback_when_split_configuration_is_missing(
+        release_modules, release_target, monkeypatch):
+    aca, _ = release_modules
+    target, *_ = release_target
+    configure_release_environment(monkeypatch, target)
+    for key in aca.RELEASE_CONFIG_KEYS.values():
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("ACA_RELEASE_TARGET", json.dumps(target))
+
+    with pytest.raises(aca.ReleaseError, match="release_config_missing_ACA_RELEASE_GITHUB_ENVIRONMENT_ID"):
+        aca.release_target_from_environment()
+
+
+@pytest.mark.parametrize(("scenario", "error"), (
+    ("initial", None), ("closed", None), ("changed_after_prepare", "api_baseline_changed"),
+    ("unready_after_prepare", "worker_baseline_not_ready"),
+    ("verified_drift", "api_baseline_changed"), ("floating_tag", "image_not_immutable"),
+    ("wrong_repository", "api_baseline_changed"), ("no_checkpoint", "checkpoint_missing_or_invalid"),
+))
+def test_new_release_uses_only_an_authorized_healthy_baseline(release_modules, release_target, monkeypatch,
+                                                            tmp_path, scenario, error):
+    aca, gate = release_modules
+    target, records, tags, writes, probes = release_target
+    plan = gate.cutover(notes("same_head", "same_head", "rolling"))
+    selected = gate.Candidate("v2.0.0", "b" * 40, "22")
+    previous = gate.Candidate("-", "a" * 40, "0") if scenario == "initial" else gate.Candidate("v1.0.0", "a" * 40, "21")
+    cp = aca.Checkpoint("closed", previous, "0", "0", "0") if scenario == "initial" else (
+        aca.Checkpoint("closed", previous, "41", "1", "1"))
+    if scenario == "verified_drift":
+        cp = replace(cp, stage="verified", digests=("sha256:" + "d" * 64, "sha256:" + "c" * 64))
+    if scenario != "no_checkpoint":
+        tags[aca.KEY] = cp.encode()
+    container = records[target["apps"]["api"]]["properties"]["template"]["containers"][0]
+    if scenario == "floating_tag":
+        container["image"] = container["image"].split("@")[0] + ":latest"
+    if scenario == "wrong_repository":
+        container["image"] = container["image"].replace("sandbox-backend", "other")
+    manifest_path = tmp_path / "manifest.json"
+    configure_release_environment(monkeypatch, target)
+    for key, value in {"APPROVAL_CANDIDATE_SHA": selected.sha, "APPROVAL_NOTES_HASH": plan.notes_hash,
+                       "TRUSTED_ARTIFACT_ID": "7",
+                       "TRUSTED_ARTIFACT_DIGEST": "e" * 64}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(aca, "candidate", lambda: (selected, plan))
+    monkeypatch.setattr(aca, "approval", lambda run, attempt, env, **kwargs: None)
+    monkeypatch.setattr(aca, "ancestor", lambda before, after: (before, after) == (previous.sha, selected.sha))
+    proposed = {"backend": "sha256:" + "8" * 64, "web": "sha256:" + "9" * 64}
+    builds, releases = [], []
+    monkeypatch.setattr(aca, "images", lambda *args: builds.append(args) or proposed)
+    monkeypatch.setattr(aca.Publish, "finish", lambda self, *args, **kwargs: releases.append((args, kwargs)))
+    monkeypatch.setattr(aca.sys, "argv", ["aca_release.py", "prepare", "--manifest", str(manifest_path)])
+    if error and not scenario.endswith("_after_prepare"):
+        with pytest.raises(SystemExit, match=error):
+            aca.main()
+        assert not writes and not builds and not manifest_path.exists()
+        return
+    aca.main()
+    assert len(builds) == 1 and len(probes) == 2 and aca.Checkpoint.parse(tags[aca.KEY]).stage == "reserved"
+    manifest = json.loads(manifest_path.read_bytes())
+    assert manifest["base"] == {name: "sha256:" + seed * 64 for name, seed in zip(aca.APPS, "abec", strict=True)}
+    assert set(manifest) == {"protocol", "candidate", "run", "attempt", "digests", "base", "plan"}
+    monkeypatch.setattr(aca, "download_manifest", lambda cp, **kwargs: manifest)
+    monkeypatch.setattr(aca.sys, "argv", ["aca_release.py", "deploy", "--manifest", str(manifest_path)])
+    if error:
+        if scenario == "changed_after_prepare":
+            container["image"] = aca.image_ref("testrelease.azurecr.io", "api", "sha256:" + "0" * 64)
+        else:
+            records[target["apps"]["worker"] + "/revisions"]["value"][0]["properties"]["replicas"] = 0
+        with pytest.raises(SystemExit, match=error):
+            aca.main()
+        assert not releases
+    else:
+        aca.main()
+        assert len(probes) == 4 and len(releases) == 1
+        assert releases[0][1] == {"verify_attempt": None, "resume": False}
+    assert aca.Checkpoint.parse(tags[aca.KEY]).stage == "images"
+    assert len(writes) == 2
+
+
+@pytest.mark.parametrize("unrelated", (False, True))
+def test_retryable_uses_original_manifest_even_when_apps_are_stopped(release_modules, release_target, monkeypatch,
+                                                                     unrelated):
+    aca, gate = release_modules
+    target, records, tags, writes, probes = release_target
+    selected = gate.Candidate("v2.0.0", "b" * 40, "22")
+    plan = gate.cutover(notes("same_head", "same_head"))
+    digest = "sha256:" + "d" * 64
+    tags[aca.KEY] = aca.Checkpoint("retryable", selected, "42", "1", "1", manifest_digest=digest).encode()
+    proposed = {"backend": "sha256:" + "8" * 64, "web": "sha256:" + "9" * 64}
+    manifest = {"digests": proposed, "base": {n: "sha256:" + s * 64 for n, s in zip(aca.APPS, "abec", strict=True)},
+                "plan": [plan.mode, plan.source, plan.target]}
+    for path in target["apps"].values():
+        records[path]["properties"]["runningStatus"] = "Stopped"
+    if unrelated:
+        unrelated_image = aca.image_ref("testrelease.azurecr.io", "api", "sha256:" + "0" * 64)
+        revision = records[target["apps"]["api"] + "/revisions"]["value"][0]
+        revision["properties"]["template"] = {"containers": [{"name": "api", "image": unrelated_image}]}
+    configure_release_environment(monkeypatch, target)
+    for key, value in {"GITHUB_RUN_ATTEMPT": "2", "APPROVAL_CANDIDATE_SHA": selected.sha,
+                       "APPROVAL_NOTES_HASH": plan.notes_hash}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(aca, "candidate", lambda: (selected, plan))
+    monkeypatch.setattr(aca, "approval", lambda *args, **kwargs: None)
+    def download(cp, *, expected_digest):
+        assert expected_digest == digest and cp.manifest_attempt == "1"
+        return manifest
+
+    monkeypatch.setattr(aca, "download_manifest", download)
+    reused, finished = [], []
+    monkeypatch.setattr(aca, "images", lambda *args, prior: reused.append(prior))
+    monkeypatch.setattr(aca.Publish, "finish", lambda self, desired, plan, **kwargs: finished.append((desired, kwargs)))
+    monkeypatch.setattr(aca.sys, "argv", ["aca_release.py", "deploy"])
+    if unrelated:
+        with pytest.raises(SystemExit, match="api_baseline_changed"):
+            aca.main()
+        assert not writes and not reused and not finished
+    else:
+        aca.main()
+        assert reused == [proposed]
+        assert finished == [({name: aca.image_ref("testrelease.azurecr.io", name, proposed[
+            "web" if name == "web" else "backend"]) for name in aca.APPS}, {"verify_attempt": None, "resume": True})]
+        assert aca.Checkpoint.parse(tags[aca.KEY]).attempt == "2"
+    assert not probes
+
+
+@pytest.mark.parametrize("changed", ("worker_ingress", "web_http", "job_identity", "job_secret"))
+def test_release_rejects_changes_to_critical_target_settings(release_modules, release_target, changed):
+    aca, gate = release_modules
+    target, records, _, writes, _ = release_target
+    az = aca.Azure(target)
+    job = records[target["job"]]["properties"]
+    if changed == "job_identity":
+        job["configuration"]["registries"][0]["identity"] = "system"
+    elif changed == "job_secret":
+        job["template"]["containers"][0]["env"][0]["secretRef"] = "other"
+    else:
+        role = {"worker_ingress": "worker", "web_http": "web"}[changed]
+        settings = records[target["apps"][role]]["properties"]["configuration"]
+        settings["ingress"] = {"external": True, "allowInsecure": True}
+        with pytest.raises(gate.ReleaseError, match=f"{role}_topology_changed"):
+            az.app(role)
+        return
+    with pytest.raises(gate.ReleaseError, match="unsafe_migration_"):
+        az.job_template()
+    assert not writes
+
+
+@pytest.mark.parametrize("scenario", ("migrate", "rolling", "rerun", "migration_unknown", "not_idle", "probe_failed"))
+def test_release_writes_only_safe_phases_and_reports_verified_after_four_apps(release_modules, monkeypatch, scenario):
+    aca, gate = release_modules
+    selected = gate.Candidate("v1.2.3", "a" * 40, "21")
+    source, target = "older_head", "current_head"
+    desired = {name: f"repo/{name}@sha256:" + ("b" if name == "web" else "a") * 64 for name in aca.APPS}
+    plan = gate.cutover(notes(target if scenario == "rolling" else source, target,
+                              "rolling" if scenario == "rolling" else "maintenance"))
+    cp = aca.Checkpoint("reserved", selected, "42", "1", "2" if scenario == "rerun" else "1")
+    monkeypatch.setattr(aca.time, "sleep", lambda _: None)
+    events = []
+    summary_records = []
+    monkeypatch.setattr(aca, "summary", summary_records.append)
+
+    class FakeAzure:
+        revision = dict.fromkeys(aca.APPS, "old")
+        images = dict.fromkeys(aca.APPS, "old")
+        running = dict.fromkeys(aca.APPS, scenario != "rerun")
+        head = target if scenario in {"rolling", "rerun"} else source
+        gate = "fenced" if scenario == "rerun" else "open"
+        checkpoint = cp
+
+        def record(self, previous, current):
+            assert previous == self.checkpoint
+            events.append(("record", current.stage))
+            self.checkpoint = current
+            return current
+
+        def migration(self, image, action, correlation, sha, expected):
+            assert self.checkpoint.stage == action
+            assert image == desired["api"]
+            assert sha == selected.sha
+            events.append(("job", action))
+            if action == "inspect":
+                result = "schema_current" if self.head == target else "migration_pending"
+            elif action == "drain":
+                assert self.gate == "open" and all(self.running.values())
+                self.gate = result = "draining"
+            elif action == "fence":
+                assert self.gate == "draining" and all(self.running.values())
+                assert expected == self.head
+                if scenario == "not_idle":
+                    result = "busy"
+                else:
+                    self.gate = result = "fenced"
+            elif action == "reopen":
+                assert self.gate == "fenced" and all(self.running.values())
+                assert expected == target
+                self.gate, result = "open", "opened"
+            else:
+                assert self.gate == "fenced" and not any(self.running.values())
+                if scenario == "migration_unknown":
+                    raise gate.ReleaseError("migration_outcome_unknown")
+                result = "migrated"
+            output = {"source": self.head, "target": target, "result": result, "gate": self.gate}
+            if action == "upgrade":
+                self.head = target
+            return output
+
+        def app(self, name):
+            return {"template": {"containers": [{"image": self.images[name]}]},
+                    "latestRevisionName": self.revision[name]}
+
+        def app_state(self, name):
+            return "Running" if self.running[name] else "Stopped"
+
+        def ready(self, name, image, *, run):
+            if self.running[name] and self.images[name] == image and self.revision[name].startswith(f"{name}--r{run}-"):
+                return image, self.revision[name]
+            return None
+
+        def stopped(self, name):
+            return True if not self.running[name] else None
+
+        def lifecycle(self, name, action):
+            assert self.checkpoint.stage == f"{action}-{name}"
+            events.append((action, name))
+            self.running[name] = action == "start"
+
+        def update(self, name, image, suffix):
+            assert self.checkpoint.stage == f"update-{name}"
+            assert self.head == target
+            events.append(("update", name))
+            self.images[name] = image
+            self.revision[name] = f"{name}--{suffix}"
+
+        def probes(self):
+            events.append(("probes", "all"))
+            assert all(self.running.values())
+            if scenario == "probe_failed":
+                raise gate.ReleaseError("api_or_database_unhealthy")
+
+    azure = FakeAzure()
+    if scenario == "rerun":
+        azure.images["api"], azure.revision["api"], azure.running["api"] = desired["api"], "api--r42-a1", True
+    publish = aca.Publish(azure, cp)
+    if scenario in {"migration_unknown", "not_idle", "probe_failed"}:
+        with pytest.raises(gate.ReleaseError):
+            publish.finish(desired, plan)
+        assert azure.checkpoint.stage != "verified"
+        assert not any("**Verified**" in message for message in summary_records)
+        if scenario != "probe_failed":
+            assert not any(action in {"update", "start", "probes"} for action, _ in events)
+        if scenario == "not_idle":
+            assert ("stop", "worker") not in events and ("job", "upgrade") not in events
+        return
+    publish.finish(desired, plan, resume=scenario == "rerun")
+    assert [name for action, name in events if action == "update"] == list(aca.APPS[scenario == "rerun":])
+    assert (("job", "upgrade") in events) == (scenario == "migrate")
+    assert [name for action, name in events if action == "job"] == {
+        "rolling": ["inspect"], "rerun": ["inspect", "reopen"],
+        "migrate": ["inspect", "drain", "fence", "upgrade", "reopen"],
+    }[scenario]
+    assert events[-2:] == [("probes", "all"), ("record", "verified")]
+    assert all(any(f"`{name}`:" in msg for msg in summary_records) for name in aca.APPS)
+
+
+@pytest.mark.parametrize(("evidence", "error"), [
+    (("schema_current", "open", "current_head", "current_head"), None),
+    (("schema_current", "fenced", "current_head", "current_head"), "verified_release_gate_not_open"),
+    (("schema_current", "draining", "current_head", "current_head"), "verified_release_gate_not_open"),
+    (("migration_pending", "open", "older_head", "current_head"), "verified_release_schema_mismatch"),
+    (("schema_current", "open", "other_head", "other_head"), "verified_release_schema_mismatch"),
+    (None, "migration_outcome_unknown"),
+])
+def test_verified_release_rechecks_database_without_replaying_cutover(release_modules, monkeypatch, evidence, error):
+    aca, gate = release_modules
+    selected = gate.Candidate("v1.2.3", "a" * 40, "21")
+    backend, web = ("sha256:" + letter * 64 for letter in "ab")
+    cp = aca.Checkpoint("verified", selected, "42", "1", "2", (backend, web))
+    plan = gate.cutover(notes("older_head", "current_head", "maintenance"))
+    desired = {name: aca.image_ref("test.azurecr.io", name, digest)
+               for name, digest in cp.verified_baseline().items()}
+    events, summaries = [], []
+    monkeypatch.setattr(aca, "summary", summaries.append)
+
+    class FakeAzure:
+        def migration(self, image, action, correlation, sha):
+            events.append(action)
+            assert (image, action, correlation, sha) == (desired["api"], "inspect", "42-3-inspect", selected.sha)
+            if evidence is None:
+                raise gate.ReleaseError("migration_outcome_unknown")
+            return dict(zip(("result", "gate", "source", "target"), evidence, strict=True))
+
+        def probes(self):
+            events.append("probes")
+
+        def ready(self, name, image, *, run):
+            assert image == desired[name] and run == "42"
+            events.append(name)
+            return image, f"{name}--r42-a2"
+
+    publish = aca.Publish(FakeAzure(), cp)
+    if error:
+        with pytest.raises(gate.ReleaseError, match=error):
+            publish.finish(desired, plan, verify_attempt="3")
+        assert events == ["inspect"]
+        assert not any("**Verified**" in message for message in summaries)
+    else:
+        publish.finish(desired, plan, verify_attempt="3")
+        assert events == ["inspect", "probes", *aca.APPS]
+        assert any("**Verified**" in message for message in summaries)
+    assert publish.checkpoint == cp
+
+
+def test_job_override_cannot_change_persistent_job_or_receive_database_password(release_modules, monkeypatch):
+    aca, _ = release_modules
+    az = aca.Azure.__new__(aca.Azure)
+    az.target = {"mysql_host": "sample.mysql.database.azure.com"}
+    az.job = "/jobs/release"
+    az.job_template = lambda: {"resources": {"cpu": 0.25, "memory": "0.5Gi"}}
+    az.assert_job_idle = lambda: None
+    az.job_result = lambda *args: {"result": "schema_current"}
+    calls = []
+
+    def arm(path, *, method="GET", payload=None):
+        calls.append((path, method, payload))
+        if payload:
+            return {"name": "job-001", "id": "/jobs/release/executions/job-001"}
+        return {"id": path, "properties": {"status": "Succeeded", "template": calls[0][2]}}
+
+    monkeypatch.setattr(az, "arm", arm)
+    az.migration("test@sha256:" + "3" * 64, "inspect", "42-1-inspect", "a" * 40)
+    assert [(path, method) for path, method, _ in calls] == [
+        ("/jobs/release/start", "POST"), ("/jobs/release/executions/job-001", "GET"),
+    ]
+    template, = calls[0][2]["containers"]
+    assert template["env"][0] == {"name": "DATABASE_URL", "secretRef": "migration-database-url"}
+    assert template["args"] == ["inspect", "42-1-inspect", "a" * 40]
+
+
+def test_aca_ready_requires_the_actual_active_revision_digest_and_worker_replica(release_modules):
+    aca, _ = release_modules
+    az = aca.Azure.__new__(aca.Azure)
+    image = "test@sha256:" + "a" * 64
+    actual = {"containers": [{"image": image}]}
+    revision = "worker--r42-a1"
+    az.app = lambda _: {"runningStatus": "Running", "latestRevisionName": revision, "template": actual,
+                        "latestReadyRevisionName": revision}
+    active = {"active": True, "provisioningState": "Provisioned", "runningState": "Running", "replicas": 0,
+              "healthState": "Healthy",
+              "template": {"containers": [{"image": "test@sha256:" + "b" * 64}]}}
+    az.revisions = lambda _: [{"name": revision, "properties": active}]
+    assert az.ready("worker", image, run="42") is None
+    active["replicas"] = 1
+    assert az.ready("worker", image, run="42") is None
+    active["template"] = actual
+    assert az.ready("worker", image, run="42") == (image, revision)
+    assert az.ready("worker", image, run="99") is None
+
+
+def test_web_cold_probe_never_wakes_unverified_route(release_modules, monkeypatch):
+    aca, _ = release_modules
+    az = aca.Azure.__new__(aca.Azure)
+    desired = "test@sha256:" + "a" * 64
+    template = {"containers": [{"image": desired}]}
+    revision = "web--r42-a1"
+    az.app = lambda _: {
+        "runningStatus": "Running", "latestRevisionName": revision, "latestReadyRevisionName": revision,
+        "template": template, "configuration": {"ingress": {"fqdn": "web.test.azurecontainerapps.io"}},
+    }
+    active = {"active": True, "provisioningState": "Provisioned", "runningState": "ScaleToZero",
+              "replicas": 0, "template": template, "trafficWeight": 0}
+    az.revisions = lambda _: [{"name": revision, "properties": active}]
+    calls = []
+    monkeypatch.setattr(aca, "exchange", lambda url, **kwargs: calls.append(url))
+    assert az.ready("web", desired, run="42") is None and not calls
+    active["trafficWeight"] = 100
+    assert az.ready("web", desired, run="42") is None
+    assert calls == ["https://web.test.azurecontainerapps.io/healthz"]
+    active.update(replicas=1, runningState="Running", healthState="Healthy")
+    assert az.ready("web", desired, run="42") == (desired, revision)
+
+
+def test_v2_verified_checkpoint_binds_keepalive_and_rejects_v1(release_modules):
+    aca, gate = release_modules
+    candidate = gate.Candidate("v" + ".".join(["9" * 10] * 3), "a" * 40, "9" * 20)
+    backend, web = ("sha256:" + ch * 64 for ch in "bd")
+    checkpoint = aca.Checkpoint("verified", candidate, "9" * 20, "9" * 10, "9" * 10, (backend, web))
+    encoded = checkpoint.encode()
+    assert len(encoded) <= 256
+    assert aca.Checkpoint.parse(encoded).verified_baseline() == {
+        "api": backend, "worker": backend, "keepalive": backend, "web": web,
+    }
+    with pytest.raises(gate.ReleaseError, match="checkpoint_missing_or_invalid"):
+        aca.Checkpoint.parse("1" + encoded[1:])
+
+
+def test_update_patches_only_revision_template_and_preserves_existing_settings(release_modules):
+    aca, _ = release_modules
+    az = aca.Azure.__new__(aca.Azure)
+    az.apps = {"api": "/apps/api"}
+    template = {"containers": [{"name": "api", "image": "old", "env": [{"name": "X", "secretRef": "x"}]}],
+                "scale": {"minReplicas": 1}, "revisionSuffix": "old"}
+    az.app = lambda _: {"template": template, "configuration": {"ingress": {"external": False}}}
+    writes = []
+    az.arm = lambda path, **request: writes.append((path, request))
+    az.update("api", "next", "r42-a1")
+    assert writes == [("/apps/api", {"method": "PATCH", "payload": {"properties": {"template": {
+        "containers": [{"name": "api", "image": "next", "env": [{"name": "X", "secretRef": "x"}]}],
+        "scale": {"minReplicas": 1}, "revisionSuffix": "r42-a1",
+    }}}})]
+
+
+def test_published_manifest_binds_digests_to_exact_run_and_refuses_modified_archive(release_modules, monkeypatch):
+    aca, gate = release_modules
+    selected = gate.Candidate("v1.0.0", "a" * 40, "21")
+    checkpoint = aca.Checkpoint("reserved", selected, "42", "1", "1")
+    digest = "sha256:" + "b" * 64
+    data = {"candidate": asdict(selected), "run": "42", "attempt": "1",
+            "protocol": 2, "digests": {"web": digest, "backend": digest}, "base": dict.fromkeys(aca.APPS, digest)}
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as file:
+        file.writestr("aca-release-images.json", json.dumps(data))
+    archive = stream.getvalue()
+    monkeypatch.setenv("GH_TOKEN", "synthetic")
+    artifact = {"id": 3, "name": "aca-release-images-1", "expired": False,
+                "digest": "sha256:" + hashlib.sha256(archive).hexdigest()}
+    monkeypatch.setattr(aca, "github", lambda _: {"artifacts": [artifact]})
+    monkeypatch.setattr(aca, "exchange", lambda url, **kw: (302, {"Location": "https://test.blob.core.windows.net/a"}, b"")
+                        if url.startswith(gate.API) else (200, {}, archive))
+    assert aca.download_manifest(checkpoint, expected_digest=artifact["digest"], expected_id="3") == data
+    with pytest.raises(gate.ReleaseError, match="image_manifest_not_produced_by_trusted_job"):
+        aca.download_manifest(checkpoint, expected_digest=artifact["digest"], expected_id="4")
+    archive = archive + b"tampered"
+    with pytest.raises(gate.ReleaseError, match="image_manifest_archive_mismatch"):
+        aca.download_manifest(checkpoint, expected_digest=artifact["digest"])
+
+
+@pytest.mark.parametrize("scenario", ("ready", "busy", "locked", "unknown", "partial_ddl"))
+def test_existing_schema_migration_uses_same_locked_connection(tmp_path, monkeypatch, scenario):
+    url = f"sqlite:///{tmp_path / 'release.db'}"
+    config = Config(str(ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / "migrations"))
+    monkeypatch.setenv("DATABASE_URL", url)
+    command.upgrade(config, "0004_pat_credential")
+    engine = create_engine(url)
+    locks = []
+    owner = "42:" + "a" * 40
+    monkeypatch.setattr(cloud_release, "read_gate", lambda connection, **kwargs: ("fenced", owner))
+    monkeypatch.setattr(cloud_release, "validate_tables", lambda connection: None)
+    monkeypatch.setattr(cloud_release, "inflight", lambda connection: False)
+
+    @event.listens_for(engine, "connect")
+    def configure(database, _):
+        def lock(name, wait):
+            locks.append((name, wait))
+            return 0 if scenario == "locked" else 1
+        database.create_function("GET_LOCK", 2, lock)
+
+    with engine.connect() as connection:
+        connection.execute(text("CREATE TABLE aca_release_inflight (id VARCHAR(36), kind VARCHAR(32), component VARCHAR(16))"))
+        connection.commit()
+        if scenario in {"unknown", "partial_ddl"}:
+            connection.execute(text("UPDATE alembic_version SET version_num='unknown'") if scenario == "unknown"
+                               else text("CREATE TABLE wechat_login_attempts (id INT)"))
+            connection.commit()
+            with pytest.raises(cloud_release.ReleaseMigrationError, match=(
+                    "unrecognized_schema" if scenario == "unknown" else "schema_tables_do_not_match_revision")):
+                cloud_release.migrate(connection, config, "inspect", "", owner)
+            assert not locks
+        else:
+            expected = "0004_pat_credential"
+            if scenario == "busy":
+                connection.execute(text(
+                    "INSERT INTO users (id, github_id, login, session_version, copilot_auth_status, created_at, updated_at) "
+                    "VALUES (1, 42, 'test-user', 1, 'not_connected', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                ))
+                connection.execute(text(
+                    "INSERT INTO sandbox_requests (id, user_id, sandbox_type, purpose, status, created_at, updated_at) "
+                    "VALUES (1, 1, 'copilot', 'release validation', 'approved', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                ))
+                connection.execute(text(
+                    "INSERT INTO sandbox_resources "
+                    "(id, request_id, owner_user_id, environment_name, provisioning_status, lifecycle_status, "
+                    "readiness_status, operation_type, operation_id, attempt_count, created_at, updated_at) "
+                    "VALUES ('resource', 1, 1, 'test', 'completed', 'running', 'ready', 'stop', 'op', 1, "
+                    "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                ))
+                connection.commit()
+            with monkeypatch.context() as patch:
+                result = cloud_release.migrate(connection, config, "inspect", "", owner)
+                assert result["result"] == "migration_pending" and result["source"] == expected and not locks
+                if scenario == "ready":
+                    original = command.upgrade
+
+                    def upgrade(conf, head):
+                        assert conf.attributes["connection"] is connection
+                        original(conf, head)
+
+                    patch.setattr(command, "upgrade", upgrade)
+                    applied = cloud_release.migrate(connection, config, "upgrade", expected, owner)
+                    assert applied["result"] == "migrated" and inspect(connection).has_table("wechat_login_attempts")
+                    assert cloud_release.migrate(connection, config, "inspect", "", owner)["result"] == "schema_current"
+                    connection.execute(text("DROP TABLE sandbox_keepalive_rules"))
+                    connection.commit()
+                    with pytest.raises(cloud_release.ReleaseMigrationError, match="keepalive_schema_mismatch"):
+                        cloud_release.migrate(connection, config, "inspect", "", owner)
+                else:
+                    with pytest.raises(cloud_release.ReleaseMigrationError, match=(
+                            "schema_lock_unavailable" if scenario == "locked" else "migration_precondition_changed")):
+                        cloud_release.migrate(connection, config, "upgrade", expected, owner)
+                    assert cloud_release.migrate(connection, config, "inspect", "", owner)["source"] == expected
+            assert len(locks) == 1
+    engine.dispose()

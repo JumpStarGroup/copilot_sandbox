@@ -54,6 +54,24 @@ def client(app):
     return app.test_client()
 
 
+def test_aca_gate_rejects_new_api_work_without_releasing_an_unadmitted_request(app, monkeypatch):
+    from backend import aca_release_gate
+
+    events = []
+    monkeypatch.setenv("ACA_RELEASE_GATE_REQUIRED", "true")
+    monkeypatch.setattr(aca_release_gate, "verify_gate", lambda _: None)
+    monkeypatch.setattr(aca_release_gate, "admit", lambda engine, component: events.append(component))
+    monkeypatch.setattr(aca_release_gate, "finish", lambda *_: pytest.fail("No activity was admitted"))
+    gated = create_app(dict(app.config))
+    try:
+        response = gated.test_client().get("/api/auth/callback?code=not-used")
+        assert response.status_code == 503
+        assert response.json == {"error": "maintenance_in_progress"}
+        assert events == ["api"]
+    finally:
+        gated.extensions["db_engine"].dispose()
+
+
 class FakeResponse:
     def __init__(self, value):
         self.value = value

@@ -26,7 +26,17 @@ def run_migrations_offline():
         context.run_migrations()
 
 
+def migrate_connection(connection):
+    context.configure(connection=connection, target_metadata=target_metadata)
+    with context.begin_transaction():
+        context.run_migrations()
+
+
 def run_migrations_online():
+    supplied_connection = config.attributes.get("connection")
+    if supplied_connection is not None:
+        migrate_connection(supplied_connection)
+        return
     section = config.get_section(config.config_ini_section)
     if section is None:
         raise RuntimeError("The Alembic configuration section is missing.")
@@ -37,11 +47,11 @@ def run_migrations_online():
         hide_parameters=True,
         connect_args=database_connect_args(database_url),
     )
-    with engine.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
-        with context.begin_transaction():
-            context.run_migrations()
-    engine.dispose()
+    try:
+        with engine.connect() as connection:
+            migrate_connection(connection)
+    finally:
+        engine.dispose()
 
 
 if context.is_offline_mode():

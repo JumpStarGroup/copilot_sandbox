@@ -52,8 +52,8 @@ $jobName = 'job-sandbox-first-migration'
 $identityPrefix = "$scope/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sandbox-"
 $pullRole = '7f951dda-4ed3-4680-a7ca-43fe172d538d'
 $dataRole = 'c24cf47c-5077-412d-a19c-45202126392c'
-$roles = @('migration', 'api', 'worker', 'web')
-$appNames = @('ca-sandbox-api', 'ca-sandbox-worker', 'ca-sandbox-web')
+$roles = @('migration', 'api', 'worker', 'keepalive', 'web')
+$appNames = @('ca-sandbox-api', 'ca-sandbox-worker', 'ca-sandbox-keepalive', 'ca-sandbox-web')
 
 function Read-Az {
     param([string[]]$Arguments)
@@ -130,7 +130,7 @@ function Read-Candidate {
     # ARM GET returns secret metadata, not values; never use the listSecrets operation.
     $containers = @($job.containers)
     if ($job.state -ne 'Succeeded' -or $job.environmentId -ne $environmentId -or
-        $job.tags.sourceHash -cne $sourceHash -or $job.tags.migrationRevision -cne '0004_pat_credential' -or
+        $job.tags.sourceHash -cne $sourceHash -or $job.tags.migrationRevision -cne '0009_keepalive_rules' -or
         $job.tags.webDigest -notmatch '^sha256:[0-9a-f]{64}$' -or
         @($job.identities.PSObject.Properties.Name).Count -ne 1 -or
         "$identityPrefix`migration" -notin @($job.identities.PSObject.Properties.Name) -or
@@ -321,7 +321,7 @@ if ($Prepare) {
         $null = & az bicep build --file (Join-Path $root "infra\$file") --stdout --only-show-errors
         if ($LASTEXITCODE -ne 0) { throw 'Bicep compilation failed; no resources were created.' }
     }
-    Write-Host 'Prepare builds two images, creates four identities with registry-scoped AcrPull, and creates (not starts) one migration Job.'
+    Write-Host 'Prepare builds two images, creates five identities with registry-scoped AcrPull, and creates (not starts) one migration Job.'
     $stage = Join-Path ([IO.Path]::GetTempPath()) ("sandbox-first-" + [guid]::NewGuid().ToString('N'))
     $null = New-Item -ItemType Directory -Path $stage
     try {
@@ -395,7 +395,7 @@ if ($Migrate) {
         if ($executions.Count -gt 1) { throw 'Multiple migration executions detected; reconcile manually.' }
         if ($executions.Count -eq 1) {
             if ($executions[0].status -eq 'Succeeded') {
-                Write-Host 'First migration succeeded: schema 0004_pat_credential and expected tables verified. Applications have NOT been deployed.'
+                Write-Host 'First migration succeeded: schema 0009_keepalive_rules and expected tables verified. Applications have NOT been deployed.'
                 return
             }
             if ($executions[0].status -in @('Failed', 'Stopped', 'Degraded')) {
@@ -425,7 +425,7 @@ if (-not $Verify) {
         }
     }
     Write-Host 'Secure prompts: appDatabaseUrl is the sandbox_app URL; appSecret and jwtSecret are distinct new cloud secrets (32+ characters); githubClientSecret belongs to the CLOUD OAuth App.'
-    Write-Host 'No .env is loaded. Secure prompts may repeat after what-if. Expect only three new target applications.'
+    Write-Host 'No .env is loaded. Secure prompts may repeat after what-if. Expect only four new target applications.'
     $arguments = @('deployment', 'group', 'create', '--name', 'sandbox-first-apps', '--resource-group', $group,
         '--template-file', (Join-Path $root 'infra\aca-first-apps.bicep'), '--parameters',
         "backendImage=$($candidate.containers[0].image)", "webImage=$registryHost/sandbox-web@$($candidate.tags.webDigest)",
@@ -433,7 +433,7 @@ if (-not $Verify) {
         '--mode', 'Incremental', '--confirm-with-what-if', '--what-if-result-format', 'ResourceIdOnly')
     Write-Az $arguments
 }
-if ($Verify -and $apps.Count -ne $appNames.Count) { throw 'Verify requires all three first-release applications; inspect partial state.' }
+if ($Verify -and $apps.Count -ne $appNames.Count) { throw 'Verify requires all four first-release applications; inspect partial state.' }
 foreach ($name in $appNames) {
     $expectedImage = if ($name -eq 'ca-sandbox-web') { "$registryHost/sandbox-web@$($candidate.tags.webDigest)" } else { $candidate.containers[0].image }
     for ($attempt = 0; $attempt -lt 60; $attempt++) {
@@ -446,7 +446,7 @@ foreach ($name in $appNames) {
             if (-not ($TargetFile -or $Verify)) { break }
             if (($name -eq 'ca-sandbox-web' -and ($app.external -ne $true -or "https://$($app.host)" -cne $publicUrl)) -or
                 ($name -eq 'ca-sandbox-api' -and ($app.external -ne $false -or $app.host -notlike '*.internal.*')) -or
-                ($name -eq 'ca-sandbox-worker' -and $app.host)) { throw "Unexpected ingress for $name." }
+                ($name -in @('ca-sandbox-worker', 'ca-sandbox-keepalive') -and $app.host)) { throw "Unexpected ingress for $name." }
             $revision = @(Read-Az @('containerapp', 'revision', 'list', '--name', $name, '--resource-group', $group,
                 '--query', '[].{name:name,state:properties.provisioningState,health:properties.healthState,traffic:properties.trafficWeight,active:properties.active,image:properties.template.containers[0].image}') |
                 Where-Object { $_.name -ceq $app.latest })
