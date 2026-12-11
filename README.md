@@ -257,7 +257,7 @@ MySQL 容器使用 named volume 持久化，不要为修复 schema 问题执行 
 项目名为 `copilot_sandbox`，执行前核对 Docker 目标、项目和容器配置：
 
 ```sh
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml up -d --build --no-deps --wait --wait-timeout 180 api worker web
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml up -d --build --no-deps --wait --wait-timeout 180 api worker keepalive web
 ```
 
 **有新数据库迁移时，不能只执行上述命令。** 先构建新镜像，停止所有使用该库的应用和 worker，
