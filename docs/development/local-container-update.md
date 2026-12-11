@@ -1,7 +1,7 @@
 # 本机容器更新与数据库 schema 迁移
 
-- 任务：`local-update`；文档版本：v1.2；修订日期：2026-12-08。
-- 依据：[已确认需求 v0.5](../requirements/req-local-update.md)、[README](../../README.md) 和当前 Compose、Dockerfile、Alembic 配置。
+- 任务：`local-update`；文档版本：v1.3；修订日期：2026-12-10。
+- 依据：[需求及故障反馈 v0.6](../requirements/req-local-update.md)、[README](../../README.md) 和当前 Compose、Dockerfile、Alembic 配置。
 - 本文维护标准命令，不新增更新脚本，不更改应用或迁移实现。本轮没有执行现有环境的停止、备份、迁移或重建。
 
 ## 1. 区分代码更新和数据库更新
@@ -26,14 +26,15 @@
 - **Linux 默认使用 Bash，Windows 使用 CMD，不依赖 PowerShell。** 在仓库根目录执行；
   Docker Compose 须支持 `--wait`。下文公共 Docker 命令在 Bash/CMD 中相同，
   第 5 节仅选择对应平台的备份示例，不要混用变量语法。
-- 使用本次维护专用终端。命令后的 `|| exit 1` 在 Bash/CMD 中均表示失败立即退出当前 shell，
-  防止连续粘贴后误执行下一步；Windows CMD 示例不是 PowerShell 语法。
-  命令成功后仍须完成文中的人工核对，不能仅凭退出码认定实际目标正确。
+- **本文是交互式逐条操作说明，不是可以整段粘贴的自动更新脚本。每执行一条命令，检查成功后才执行下一条；
+  任一命令失败，留在终端查看错误并停止后续步骤。** 不再使用会关闭整个终端的 `|| exit 1`。
+  CMD 可在命令后立即运行 `echo %ERRORLEVEL%`，Bash 可立即运行 `echo $?`；0 表示该命令成功，非 0 时不得继续。
+  退出码须在其他命令改写它之前检查；成功后仍须人工核对实际目标和版本。
 - 本文用于已有的本机 HTTP 项目，且其 MySQL 已经健康运行；不是首次创建数据库或 Azure 部署流程。
 - 命令显式指定原项目名 `copilot_sandbox` 和 [compose.local-http.yaml](../../compose.local-http.yaml)。
   项目名决定默认容器、网络和卷归属，不能为“更新”而换一个新项目名。
   若实际项目名不同或有额外自定义编排文件，须统一调整下文所有命令，不能遗漏原有自定义设置。
-  当前主编排已包含 worker 和 PAT 配置透传，无须再叠加历史 worker/PAT 文件来开启这些能力。
+  当前主编排已包含 worker、keepalive 和 PAT 配置透传，无须再叠加历史 worker/PAT 文件来开启这些能力。
 - 自行确认 Docker context、`DOCKER_HOST` 等客户端设置确实指向获准的本机环境，不在此流程中切换目标。
 - 私人配置应使用匹配的容器数据库地址、原业务库和账号；本次不要顺带改库名或轮换数据库密码。
   已有 MySQL 卷不会因修改 `MYSQL_*` 初始化参数而自动变更账号或密码。
@@ -53,15 +54,30 @@
 ## 3. 检查配置并构建新应用镜像
 
 ```sh
-docker context show || exit 1
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml config --quiet || exit 1
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml ps || exit 1
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml images || exit 1
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml build api worker web || exit 1
+docker context show
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml config --quiet
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml ps
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml images
 ```
 
 人工核对 `ps` 中的 MySQL 已健康运行，并私人留存 `images` 中的升级前镜像标识。
-此处只构建应用镜像，不重建或拉取新版 MySQL。构建失败先处理明确错误，不跳过失败步骤。
+然后分别构建后端和前端镜像。**后端构建选择以下两种方式之一，不要先后重复执行；
+如果此前默认 PyPI 下载已失败，直接使用下一小节的 HTTPS 包源命令。**
+
+默认网络可正常访问 PyPI 时：
+
+```sh
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml build api worker keepalive
+```
+
+后端成功后构建 Web：
+
+```sh
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml build web
+```
+
+这些命令只构建应用镜像，不重建或拉取新版 MySQL。四个应用镜像都成功后才进入第 4 节。
+`up --force-recreate` 不会自动把旧镜像更新为当前源码；新 API、worker、keepalive 和 Web 必须来自同一候选版本。
 
 ### Python 包下载出现 TLS 握手失败
 
@@ -70,26 +86,26 @@ docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml bui
 不是数据库 schema 错误，也不是要求启用 SSLv3。仅凭此日志不能确定是代理、网络路径还是端点问题。
 
 [backend/Dockerfile](../../backend/Dockerfile) 已支持 `ARG PIP_INDEX_URL`，无需修改 Dockerfile、
-依赖清单或本机 pip 配置。可为这次 API/worker 构建显式指定认可的 HTTPS 包源；
+依赖清单或本机 pip 配置。可为这次 API/worker/keepalive 构建显式指定认可的 HTTPS 包源；
 下例使用此前隔离验证成功的清华 PyPI 镜像，不代表当前网络已再次验证：
 
 ```sh
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml build --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple api worker || exit 1
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml build web || exit 1
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml build --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple api worker keepalive
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml build web
 ```
 
 不要使用 HTTP 包源、`--trusted-host` 或关闭证书校验来绕过此错误；如替代 HTTPS 源仍失败，
 先检查 Docker Desktop 的网络、代理和组织 CA 配置，不继续停机或迁移。
 该参数是构建参数，不能只在宿主机设置同名变量并假设 Compose 会自动传入构建。
 
-多服务构建可能部分成功：例如 Web 镜像标签已更新，而 API/worker 失败。
+多服务构建可能部分成功：例如 Web 镜像标签已更新，而后端镜像失败。
 `build` 本身不会替换正在运行的容器；不要只更新成功的 Web 后就宣称整站已更新。
 全部构建成功后再进入第 4 节；第 7 节直接使用已构建镜像，不额外添加 `--build`。
 
 ## 4. 停止本项目的应用，保留 MySQL
 
 ```sh
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml stop web worker api || exit 1
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml stop web worker api keepalive
 ```
 
 再次确认其他使用该业务库的写入者也已停止。不要执行 `down -v` 或删除数据库卷。
@@ -106,13 +122,14 @@ docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml sto
 
 ```bash
 umask 077
-mkdir -p "$PWD/backups/container-schema" || exit 1
-BACKUP_DIR=$(mktemp -d "$PWD/backups/container-schema/backup.XXXXXXXXXX") || exit 1
+mkdir -p "$PWD/backups/container-schema"
+BACKUP_DIR=$(mktemp -d "$PWD/backups/container-schema/backup.XXXXXXXXXX")
 DUMP_NAME="before-schema-${BACKUP_DIR##*/}.sql"
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml exec --env "BACKUP_NAME=$DUMP_NAME" mysql sh || exit 1
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml exec --env "BACKUP_NAME=$DUMP_NAME" mysql sh
 ```
 
-进入容器后执行以下两行，`mysqldump` 结束后自动返回原 Bash；失败则退出维护 shell，不继续复制或迁移：
+进入容器后执行以下两行，`mysqldump` 结束后自动返回原 Bash。
+返回后立即检查 `echo $?`，非 0 时停止，不继续复制或迁移：
 
 ```sh
 umask 077
@@ -122,10 +139,10 @@ MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump --user="$MYSQL_USER" --single-transac
 返回原 Bash 后复制、检查文件非空并计算哈希，然后只清理本次容器内临时文件：
 
 ```bash
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml cp "mysql:/tmp/$DUMP_NAME" "$BACKUP_DIR/$DUMP_NAME" || exit 1
-test -s "$BACKUP_DIR/$DUMP_NAME" || { echo "Backup missing or empty; do not migrate." >&2; exit 1; }
-sha256sum "$BACKUP_DIR/$DUMP_NAME" || exit 1
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml exec -T mysql rm -- "/tmp/$DUMP_NAME" || exit 1
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml cp "mysql:/tmp/$DUMP_NAME" "$BACKUP_DIR/$DUMP_NAME"
+test -s "$BACKUP_DIR/$DUMP_NAME" || { echo "ERROR: backup missing or empty; stop here." >&2; false; }
+sha256sum "$BACKUP_DIR/$DUMP_NAME"
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml exec -T mysql rm -- "/tmp/$DUMP_NAME"
 ```
 
 ### 5.2 Windows：CMD
@@ -137,9 +154,8 @@ docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml exe
 set "BACKUP_ID=%RANDOM%-%RANDOM%-%RANDOM%"
 set "BACKUP_DIR=%CD%\backups\container-schema\%BACKUP_ID%"
 set "DUMP_NAME=before-schema-%BACKUP_ID%.sql"
-if exist "%BACKUP_DIR%" (echo Backup directory already exists. & exit 1)
-mkdir "%BACKUP_DIR%" || exit 1
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml exec --env "BACKUP_NAME=%DUMP_NAME%" mysql sh || exit 1
+mkdir "%BACKUP_DIR%"
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml exec --env "BACKUP_NAME=%DUMP_NAME%" mysql sh
 ```
 
 进入容器后执行以下两行；这里是 Linux shell，不是 CMD：
@@ -149,14 +165,16 @@ umask 077
 MYSQL_PWD="$MYSQL_PASSWORD" exec mysqldump --user="$MYSQL_USER" --single-transaction --quick --no-tablespaces --set-gtid-purged=OFF --result-file="/tmp/$BACKUP_NAME" --databases "$MYSQL_DATABASE"
 ```
 
-`mysqldump` 结束后自动返回原 CMD；失败则退出维护终端。成功后继续：
+`mkdir` 如因目录已存在或权限问题失败，不得进入容器，先处理目录问题。
+`mysqldump` 结束后自动返回原 CMD；立即检查 `echo %ERRORLEVEL%`，非 0 时停止。
+成功后按下列顺序逐条检查；缺失或空备份的检查会返回非 0 并打印 ERROR，但不关闭当前 CMD：
 
 ```cmd
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml cp "mysql:/tmp/%DUMP_NAME%" "%BACKUP_DIR%\%DUMP_NAME%" || exit 1
-if not exist "%BACKUP_DIR%\%DUMP_NAME%" (echo Backup file missing. & exit 1)
-for %I in ("%BACKUP_DIR%\%DUMP_NAME%") do if %~zI LEQ 0 (echo Backup file empty. & exit 1)
-certutil -hashfile "%BACKUP_DIR%\%DUMP_NAME%" SHA256 || exit 1
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml exec -T mysql rm -- "/tmp/%DUMP_NAME%" || exit 1
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml cp "mysql:/tmp/%DUMP_NAME%" "%BACKUP_DIR%\%DUMP_NAME%"
+if not exist "%BACKUP_DIR%\%DUMP_NAME%" (echo ERROR: backup file missing; stop here. & cmd /c exit 1)
+for %I in ("%BACKUP_DIR%\%DUMP_NAME%") do if %~zI LEQ 0 (echo ERROR: backup file empty; stop here. & cmd /c exit 1)
+certutil -hashfile "%BACKUP_DIR%\%DUMP_NAME%" SHA256
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml exec -T mysql rm -- "/tmp/%DUMP_NAME%"
 ```
 
 以上 `for %I` 用于交互式 CMD；如自行保存为 `.cmd` 文件，该行的 `%I`、`%~zI` 须分别写为 `%%I`、`%%~zI`。
@@ -175,19 +193,22 @@ Linux 用 `/`，Windows 用 `\`。
 先查看该数据库的版本和新镜像的迁移目标：
 
 ```sh
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml run --rm --no-deps -T api python -m alembic current || exit 1
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml run --rm --no-deps -T api python -m alembic heads || exit 1
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml run --rm --no-deps -T api python -m alembic current
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml run --rm --no-deps -T api python -m alembic heads
 ```
 
 执行升级，并重新查看实际版本：
 
 ```sh
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml run --rm --no-deps -T api python -m alembic upgrade head || exit 1
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml run --rm --no-deps -T api python -m alembic current || exit 1
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml run --rm --no-deps -T api python -m alembic upgrade head
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml run --rm --no-deps -T api python -m alembic current
 ```
 
 **人工确认升级后的 `current` 与同一新镜像的 `heads` 一致，再进入下一步。**
-2026-12-08 本机源码的 head 为 `0005_pat_renewal`；后续以候选镜像的实际 `heads` 为准，不硬编码这个版本。
+2026-12-10 本机源码的 head 为 `0009_keepalive_rules`；此前的 `0007_wechat_attempts` 需补齐
+`0008_conditional_keepalive` 和 `0009_keepalive_rules`。`upgrade head` 自动按顺序执行缺失迁移，
+这一步就是修改目标 MySQL 中的表结构及迁移所需数据，不需要另行手工改表，也不升级 MySQL 软件版本。
+后续以候选镜像的实际 `heads` 为准，不硬编码这个版本。
 数据库原本没有版本或版本落后时执行已有迁移；已经在目标 head 时再次升级通常没有待执行变更。
 数据库版本高于候选代码、存在未知 revision 或多个 head 时，先核查版本关系，不强行降级。
 
@@ -202,8 +223,8 @@ docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml run
 ## 7. 重建应用并验证
 
 ```sh
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml up -d --no-deps --force-recreate --wait --wait-timeout 180 api worker web || exit 1
-docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml ps || exit 1
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml up -d --no-deps --force-recreate --wait --wait-timeout 180 api worker keepalive web
+docker compose -p copilot_sandbox --env-file .env -f compose.local-http.yaml ps
 ```
 
 该步骤使用前面已构建的应用镜像，`--no-deps` 避免重新创建 MySQL。检查网站的 `/api/health`
@@ -229,14 +250,14 @@ native 不增加 `update`。源码已在工作目录中，依赖变化时才更�
 Linux Bash（先激活项目虚拟环境）：
 
 ```bash
-python scripts/start.py migrate || exit 1
+python scripts/start.py migrate
 python scripts/start.py
 ```
 
 Windows CMD：
 
 ```cmd
-.venv\Scripts\python.exe scripts\start.py migrate || exit 1
+.venv\Scripts\python.exe scripts\start.py migrate
 .venv\Scripts\python.exe scripts\start.py
 ```
 
