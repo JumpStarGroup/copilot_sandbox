@@ -9,6 +9,7 @@ Sandbox ID 展示／复制及新建 Labels 按 [双向关联技术设计](docs/d
 - [原生本地整站开发](#native-local-start)：本机 Python、Vite 和 MySQL，不依赖 Docker。
 - [本机 HTTP PoC 启动](#local-http-start)：在本机运行网站。
 - [本机容器更新与数据库迁移](docs/development/local-container-update.md)：使用标准 Compose 命令构建、备份、迁移和重建，不新增更新脚本。
+- [已有 ACA 测试环境增量发布](#aca-existing-release)：正式 GitHub Release、人工审批和按需迁移；启用条件见下文。
 - [新 Azure 环境首次部署](#aca-new-environment)：统一入口，手动分阶段运行 Azure CLI，不依赖 GitHub Actions。
 - [原 PoC 部署与诊断记录](#aca-prerequisites)：仅针对原资源；已有环境不要重跑首发。
 - [Azure 只读权限检查](#azure-readonly-check)：仅检查 Sandbox Group 数据面，不是部署流程。
@@ -29,7 +30,7 @@ Sandbox ID 展示／复制及新建 Labels 按 [双向关联技术设计](docs/d
 
 `CONDITIONAL_KEEPALIVE_ENABLED=false` 为默认值；禁用时不登记新计划、不派发命令，过期记录仍会清理。升级前按授权备份并停止旧保活副本，显式迁移至 `0009_keepalive_rules`，再更新匹配的 API、Web 和 worker；不要新旧保活进程混跑或用旧版继续派发来回退。原生与容器模式均复用普通 worker 的 `DATABASE_URL` 和 `AZURE_*`，无需额外账号；旧 `KEEPALIVE_AZURE_*` 被忽略，旧 `KEEPALIVE_DATABASE_URL` 不再支持。
 
-[ACA 首发模板](infra/aca-first-apps.bicep)在无 ingress 的 worker App 内运行保活容器，共用 worker 的托管身份和数据库 Secret，默认不派发。共用身份意味着保活进程拥有该账号的全部数据库和 Azure 权限，不能单独撤销；部署前须评审这些权限。确认状态读取、egress/命令权限、目标镜像 `date` 可用性、不会唤醒已暂停目标、平台 Active 证据及容量后方可开启。保活进程自身会定期核对平台登记；无需依赖普通 worker 的首次初始化回调。关闭派发时仍应运行维护进程，直至保留期结束。仅开发批准不授予云端查询、执行命令、真实迁移或部署权限。
+[ACA 首发模板](infra/aca-first-apps.bicep)使用独立且无 ingress 的 keepalive App、独立托管身份和容器内 HTTP 就绪探针，默认不派发。启用派发前，须获准为该身份单独授予目标 Sandbox Group 所需数据面权限；下文 ACA-4 只授权 API 和 worker，不包含 keepalive。确认状态读取、egress/命令权限、目标镜像 `date` 可用性、不会唤醒已暂停目标、平台 Active 证据、容量和费用后，获准的测试环境方可开启。关闭派发后维护仍可写库，不能用功能开关替代停写。已有环境不要重跑首发模板。
 
 ### 微信Claw绑定（默认关闭，尚未通过真实环境验收）
 
@@ -279,6 +280,66 @@ PAT 创建保留 Copilot preset、凭据引用和标签，不发送上述镜像�
 本机 PoC 的 `.env` 和自签名证书不是生产密钥管理方案。一次登录会使同一用户此前的其他会话失效；退出登录也会撤销该用户的全部现有会话。
 
 反向代理对登录、Copilot 授权及激活接口做基础 IP 限流，访问日志不记录 URL 查询参数。OAuth 回调的代理错误日志被关闭以避免泄露授权码，失败仍会以 HTTP 状态码和不含查询参数的访问日志呈现；生产部署需要单独评审限流和日志策略。
+
+<a id="aca-existing-release"></a>
+
+## 已有 ACA 测试环境增量发布
+
+启用后，从受保护 `main` 上通过 CI 的提交发布正式、不可变的 `vMAJOR.MINOR.PATCH` GitHub Release。只有正式 `published` 事件才进入发布审批。审批人不是发起人；批准后才由 Actions 构建和推送、按需迁移现有 MySQL，然后协调更新并核验 API、worker、keepalive、web 四个独立 App。`main` 合并只跑 CI，推 Tag、草稿、预发布及编辑说明不部署。发布的实际结果以 Actions 摘要和 Azure 读回为准，不以 Release 本身为准。
+
+Release 说明模板（功能和修复没有变化时可写 `None`；schema 字段填写实际已审阅的 revision）：
+
+```text
+## Features
+- 用户可见的功能变化
+## Fixes
+- 修复内容
+## Migration and downtime
+Mode: maintenance
+Schema: 0008_conditional_keepalive -> 0009_keepalive_rules
+Window: 2026-12-10T03:00:00Z to 2026-12-10T04:00:00Z
+- 维护影响和适用前置条件，包括条件保活暂时停止。
+```
+
+schema 相同且新旧应用可短时共存时用 `Mode: rolling`，不关门、不停写、不执行 DDL；无法证明共存时先调整候选。有迁移用 `maintenance`，提前安排窗口并尽可能通知使用者。维护或重跑时，在 GitHub Environment 的 **Approve** 评论中填写 Actions 摘要提示的 `approve <run_id>/<attempt>`；Issue 评论不能代替。维护时先拒绝新的业务工作，等在途结束并封门，再确认所有 App 已停止、旧副本归零及旁路写入已隔离后迁移。验证实际 schema 和四 App 新版本后才开门；未知结果先对账。不额外备份，也不对 Sandbox 执行生命周期操作。
+
+### 一次性启用（需要独立授权）
+
+1. 先合入并审阅 [CI](.github/workflows/aca-release-ci.yml)和[受信发布工作流](.github/workflows/aca-release-trusted.yml)，保护 `main`、工作流及发布控制脚本，启用不可变 Release 和发布 Tag 保护。组织管理员确认 `aca-test` Environment 的 ID，配置独立具名 Required reviewers、禁止自批和管理员绕过，且只有 `Tag: v*` 策略。确认 rerun 会再次遇到 Environment 审批；不能证明本次审批时不登录 Azure。
+2. 受信工作流 SHA 固定后，仅获准管理员为现有测试目标准备专用 Azure 联合身份。OIDC subject 的 `include_claim_keys` 按 `repo`、`context`、`event_name`、`job_workflow_ref` 顺序配置，准确绑定实际仓库 subject（转移后可能含不可变 ID）、`aca-test`、`release` 和受信工作流的完整 SHA；issuer 为 `https://token.actions.githubusercontent.com`、audience 为 `api://AzureADTokenExchange`。不创建不带工作流约束的凭据，不配 Azure client secret。该主体仅有目标 ACR 读/写、四 App 读/更新/停启及 revision/replica 读取、web 单资源标签写、指定 Job 的读/启动/执行读取权限。不授予 Sandbox 数据面、角色变更、秘密读取或资源组 Contributor。
+3. 依照[设计 r12](docs/design/design-aca-cloud-deployment.md)核对四 App、网络、ACR、MySQL 和专用 Manual Job。在独立获准且已证实旧工作排空、全部写入者停止的准备窗口，由管理员对目标测试库一次性执行审阅过的[门禁建表 SQL](infra/aca-release-gate.sql)，校验两个 InnoDB 表及初始单例；不要把缺表当 `open`，不要重跑中断的脚本来覆盖状态。API、worker、keepalive 使用兼容当前 schema 的新构件，显式设置 `ACA_RELEASE_GATE_REQUIRED=true` 和一致的 `CONDITIONAL_KEEPALIVE_ENABLED`，并验证四 App 就绪；无证据时不启用。Job 只用独立迁移账号 Secret `migration-database-url` 及专用拉取身份，并行度、完成数均为 1、重试为 0、超时不超过 600 秒。验证 runner 到 ACR、ARM、web HTTPS 与 Job 到私网 MySQL 的连通性；Log Analytics 使用限定到目标 `ContainerAppConsoleLogs`、环境及 Job 的[表/行级 RBAC](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/granular-rbac-log-analytics)，不以 KQL 过滤代替权限。
+4. 在仓库 **Settings → Environments → `aca-test`** 下配置 1 个 Environment **Variable** 和 11 个 Environment **Secrets**。每项填原值，不添加 JSON、引号或换行。`ACA_RELEASE_TARGET` 旧 JSON 不再使用；不要填 `.env`、数据库密码、Azure client secret 或运行时密钥。
+
+   | Environment 键 | 类型 | 填写内容 |
+   | --- | --- | --- |
+   | `ACA_RELEASE_GITHUB_ENVIRONMENT_ID` | Variable | GitHub `aca-test` 的数字 ID，不是 Azure ID。 |
+   | `ACA_RELEASE_AZURE_CLIENT_ID` | Secret | 发布专用 Entra 应用的 Application/Client ID，不是对象 ID 或应用运行身份。 |
+   | `ACA_RELEASE_AZURE_TENANT_ID` | Secret | 该 Entra 身份所属 Directory/Tenant ID。 |
+   | `ACA_RELEASE_OIDC_SUBJECT` | Secret | Azure 联合凭据的精确 Subject，绑定本仓库、`environment:aca-test`、Release 事件和受信工作流完整 SHA；不能填 OIDC token 或 client secret。 |
+   | `ACA_RELEASE_ACA_ENVIRONMENT_ID` | Secret | 现有 ACA Environment 的完整 `Microsoft.App/managedEnvironments` ARM ID。 |
+   | `ACA_RELEASE_REGISTRY_ID` | Secret | 现有 ACR 的完整 `Microsoft.ContainerRegistry/registries` ARM ID，不是 `*.azurecr.io` 地址。 |
+   | `ACA_RELEASE_MIGRATION_JOB_ID` | Secret | 现有专用迁移 Job 的完整 `Microsoft.App/jobs` ARM ID。 |
+   | `ACA_RELEASE_API_ID` | Secret | API App 的完整 `Microsoft.App/containerApps` ARM ID。 |
+   | `ACA_RELEASE_WORKER_ID` | Secret | worker App 的完整 `Microsoft.App/containerApps` ARM ID。 |
+   | `ACA_RELEASE_KEEPALIVE_ID` | Secret | 独立 keepalive App 的完整 `Microsoft.App/containerApps` ARM ID，不是 worker ID。 |
+   | `ACA_RELEASE_WEB_ID` | Secret | web App 的完整 `Microsoft.App/containerApps` ARM ID。 |
+   | `ACA_RELEASE_MYSQL_HOST` | Secret | 已批准的 `*.mysql.database.azure.com` 主机名，不含用户名、密码或连接串。 |
+
+   受信发布工作流只在 `aca-test` 的 `prepare` 和 `deploy` 两步显式读取这份白名单；配置缺失或格式错误会停止并报告键名，不回显值，不兼容回退旧 JSON。更新配置前须确认没有待审批、进行中或待对账的发布。旧 JSON 若曾配置，应先停用发布、完成对账、删除旧 Secret，再切换受信 SHA 与对应 OIDC 信任；不要边审批/执行边逐项改值。正常发布不需要重填配置。
+
+   未来测试和生产可在各自 Environment 中配置同一个 ACR 资源 ID，但只能共用 ACR **实例**，不能共用可写镜像仓库。生产必须使用独立仓库和身份；共享前由 Azure 管理员以仓库条件的 ABAC 权限验证测试身份不能写生产仓库。无法验证仓库级隔离时，使用独立 ACR。本期不启用生产入口、权限或部署。
+
+   无旧发布状态时，由获准管理员对现有 web App 的 Azure tag `release-checkpoint` 使用 **Merge** 初始化 `2|closed|-|0|<已核对的main基线SHA>|0|0|0`。有 v1 状态时先按设计对账并保留原水位，不直接覆盖或视为 v2 已验证。审批后 Actions 从 Azure 读回四 App 的实际 digest 和健康基线，启动 Job 或更改应用前复核，无需手填 digest 或配置指纹。
+5. 在单独获准的变更中，将[触发模板](.github/workflows/aca-release.yml.example)保存为 `.github/workflows/aca-release.yml`，替换 `REPLACE_WITH_REVIEWED_FULL_SHA` 为步骤 1 已合入且与 Azure 信任一致的 SHA，再由受保护 `main` 产生新的正式 Release。初次合入时无法引用自身尚不存在的 SHA，因此本仓库保留不活动的模板，**默认未启用实际部署**。变更受信发布逻辑时，重新审阅、切换到新 SHA 并撤销旧 Azure 信任；不把 Tag 或 `main` 引用当作信任锚点。
+
+### 失败后恢复
+
+同环境串行且不取消在途发布；发现过期版本、迁移失败或 Azure 状态未知会阻断。根据 Actions 显示的 run/attempt 和步骤，在 Azure 核对实际 Job 终态、MySQL 门闩与在途记录、schema（不能仅凭 Alembic 版本排除部分 DDL）和四 App 的镜像/revision 与健康。不要清除检查点、过期租约或不明记录来强行放行，也不要直接重放操作。
+
+- 同候选可续跑时，管理员另获授权后仅将检查点阶段改为 `retryable`，保留已核对的版本、SHA、原 run/attempt 和已绑定的镜像清单哈希。在原 Release run 使用 **Re-run all jobs** 并重新审批；恢复使用原清单镜像，已完成的 schema 不再迁移。镜像清单保留 90 天，缺失或哈希不符时不重建冒充恢复。
+- 已标记 `verified` 的同一候选重新审批后，只执行复验：使用候选镜像运行 `inspect` Job，只读确认实际 schema、必要表结构和门闩已打开，再检查四 App。任一证据缺失或不符均不报告成功；不重新迁移、开门、更新应用或改写检查点。
+- 清单尚未绑定、无法安全续跑或决定结束候选时，先禁用发布写入、确认 Job/ARM 操作终态、排查部分 DDL，并恢复到与实际 schema 兼容、四 App 均就绪且门闩已核验打开的基线。获准管理员留存证据后才标 `closed`，保留版本水位、Release ID、SHA 和 run/attempt，移除本次清单哈希。下一次仅能发布更高的合规版本，Actions 从 Azure 重读基线；`verified` 仍以检查点中的 digest 为基准，不能自动采纳现场变更。
+- App 回滚须先确认旧镜像兼容实际 schema，再独立批准。此流程不自动降级数据库、恢复 PaaS 备份或修复外部业务操作。发布替换不代表业务验收通过；云端需独立验证。
 
 <a id="aca-new-environment"></a>
 
@@ -530,7 +591,7 @@ ACA 的 `listSecrets` 权限可读出秘密，Job 启动权限也可能通过模
 | [ACA-2：创建业务表](#aca-step-2) | `-Migrate -ConfirmSecretsReady` | 输出 `First migration succeeded`，版本与表集合已验证 |
 | [ACA-3：配置网站](#aca-step-3) | 填写非秘密 JSON，创建独立云端 OAuth App | 占位符已替换，OAuth Client ID 已填，Client Secret 已私存 |
 | [ACA-4：授权测试 Sandbox Group](#aca-step-4) | 给 API/worker 身份授予精确 Group 权限 | 两个身份均有该测试 Group 的指定数据面角色 |
-| [ACA-5：部署并验证网站](#aca-step-5) | `-Deploy -SettingsFile ...` | 三应用就绪，公网 HTTPS 首页与 API/数据库健康检查通过 |
+| [ACA-5：部署并验证网站](#aca-step-5) | `-Deploy -SettingsFile ...` | 四应用就绪，公网 HTTPS 首页与 API/数据库健康检查通过 |
 
 **若你已看到建表成功输出，现在从 [ACA-3](#aca-step-3) 开始。**
 先完成 **ACA-3 的普通配置/OAuth** 和 **ACA-4 的 Group 授权**，
@@ -569,7 +630,7 @@ ACA 的 `listSecrets` 权限可读出秘密，Job 启动权限也可能通过模
 
 门户中可在**各应用/Job 的 Secrets** 查看秘密名称，在 **Containers → 环境变量**
 查看普通值或 Secret 引用。`-Prepare` 成功后配置迁移 Job，`-Deploy` 成功后配置
-三应用；仅生成脚本和模板不代表实际配置已写入 Azure。对应步骤成功执行后，
+四应用；仅生成脚本和模板不代表实际配置已写入 Azure。对应步骤成功执行后，
 无须手动逐个重复录入。Secrets
 不跨 App/Job 共享，也不随 revision 回退；修改连接串并不会修改 MySQL 账户密码。
 网站上线后的配置/密码轮换属于受控更新，不要绕过当前首发脚本的拒绝更新保护。
@@ -600,7 +661,7 @@ CLI 可能再次安全提示，每次输入同一完整值。当前只应新建�
 ```
 
 迁移镜像先检查目标/账号/TLS、固定 revision 及空库（无表和视图），再执行
-`0001_initial` 至 `0004_pat_credential`，验证当前版本和完整表集合。创建
+`0001_initial` 至 `0009_keepalive_rules`，验证当前版本和完整表集合。创建
 `users`、`sandbox_requests`、`sandbox_resources`、`audit_events` 及
 `alembic_version`。仅成功才继续；失败/未知不重试、不部署应用、不执行 downgrade。
 该命令不是此前已成功的账号初始化 Job，**不要重新启动 `job-mysql-bootstrap`**。
@@ -672,7 +733,7 @@ foreach ($role in @('api', 'worker')) {
 
 <a id="aca-step-5"></a>
 
-### ACA-5：首次部署三应用并验证
+### ACA-5：首次部署四应用并验证
 
 **执行前确认：** ACA-2 已建表成功、[ACA-3](#aca-step-3) 的 JSON/OAuth
 配置完成、[ACA-4](#aca-step-4) 的两身份 Group 授权完成。前置项未完成时不要执行。

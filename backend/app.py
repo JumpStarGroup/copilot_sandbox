@@ -64,6 +64,8 @@ from .service import (
 
 
 def create_app(config=None):
+    from .aca_release_gate import GateError, admit, enabled, finish, verify_gate
+
     app = Flask(__name__)
     settings = normalize_settings(os.environ)
     app.config.from_mapping(
@@ -150,6 +152,9 @@ def create_app(config=None):
     )
     if app.config["REQUIRE_MIGRATED_DB"]:
         require_current_schema(app.extensions["db_engine"])
+    release_gate_required = enabled()
+    if release_gate_required:
+        verify_gate(app.extensions["db_engine"])
     app.extensions["admin_logins"] = {
         item.strip().lower()
         for item in app.config["ADMIN_GITHUB_LOGINS"].replace("，", ",").split(",")
@@ -161,11 +166,28 @@ def create_app(config=None):
             g.db = Session(app.extensions["db_engine"], expire_on_commit=False)
         return g.db
 
+    if release_gate_required:
+        @app.before_request
+        def release_admission():
+            if request.path == "/api/health":
+                return None
+            try:
+                g.release_activity = admit(app.extensions["db_engine"], "api")
+            except (SQLAlchemyError, GateError):
+                app.logger.error("ACA release gate unavailable")
+                return jsonify(error="maintenance_gate_unavailable"), 503
+            if g.release_activity is None:
+                return jsonify(error="maintenance_in_progress"), 503
+            return None
+
     @app.teardown_appcontext
-    def close_db(_error):
+    def close_db(error):
         database = g.pop("db", None)
         if database is not None:
             database.close()
+        identifier = g.pop("release_activity", None)
+        if identifier is not None and error is None:
+            finish(app.extensions["db_engine"], identifier)
 
     @app.after_request
     def protect_resource_responses(response):
@@ -625,6 +647,8 @@ def create_app(config=None):
         try:
             db().execute(text("SELECT 1"))
             require_current_schema(app.extensions["db_engine"], attempts=1)
+            if release_gate_required:
+                verify_gate(app.extensions["db_engine"])
         except (SQLAlchemyError, RuntimeError):
             app.logger.warning("Database or schema health check failed")
             return jsonify(status="unavailable", database="unavailable_or_schema_outdated"), 503

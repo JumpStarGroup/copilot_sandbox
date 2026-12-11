@@ -8,10 +8,11 @@ from alembic import command
 from alembic.autogenerate.api import compare_metadata
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import MetaData, Table, create_engine, inspect
+from sqlalchemy import MetaData, Table, create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
+from backend import cloud_release
 from backend.app import create_app
 from backend.database import database_connect_args, require_current_schema
 from backend.models import (
@@ -254,6 +255,50 @@ def mysql_migration_url(variable):
     finally:
         engine.dispose()
     return url
+
+
+def test_aca_incremental_migration_honors_real_mysql_lock(monkeypatch):
+    from backend.aca_release_gate import admit, finish
+
+    url = mysql_migration_url("MYSQL_ACA_RELEASE_TEST_DATABASE_URL")
+    monkeypatch.setenv("DATABASE_URL", url)
+    config = Config(str(ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / "migrations"))
+    command.upgrade(config, "0004_pat_credential")
+    engine = create_engine(url)
+    lock = "copilot-sandbox:sandbox:schema-release"
+    owner = "42:" + "a" * 40
+    expected = "0004_pat_credential"
+    try:
+        with engine.begin() as bootstrap:
+            for statement in (ROOT / "infra" / "aca-release-gate.sql").read_text().split(";"):
+                if statement.strip():
+                    bootstrap.exec_driver_sql(statement)
+        admitted = admit(engine, "keepalive")
+        assert admitted
+        with engine.connect() as release, engine.connect() as holder:
+            assert cloud_release.migrate(release, config, "inspect", "", owner)["result"] == "migration_pending"
+            assert cloud_release.migrate(release, config, "drain", expected, owner)["gate"] == "draining"
+            assert admit(engine, "api") is None
+            assert admit(engine, "keepalive") is None
+            assert cloud_release.migrate(release, config, "fence", expected, owner)["result"] == "busy"
+            release.rollback()
+            finish(engine, admitted)
+            assert cloud_release.migrate(release, config, "fence", expected, owner)["gate"] == "fenced"
+            assert admit(engine, "worker") is None
+            assert holder.scalar(text("SELECT GET_LOCK(:name, 0)"), {"name": lock}) == 1
+            with pytest.raises(cloud_release.ReleaseMigrationError, match="schema_lock_unavailable"):
+                cloud_release.migrate(release, config, "upgrade", expected, owner)
+            assert holder.scalar(text("SELECT RELEASE_LOCK(:name)"), {"name": lock}) == 1
+            assert cloud_release.migrate(release, config, "upgrade", expected, owner)["result"] == "migrated"
+            result = cloud_release.migrate(release, config, "inspect", "", owner)
+            assert result["result"] == "schema_current"
+            assert release.scalar(text("SELECT CONNECTION_ID()")) == holder.scalar(
+                text("SELECT IS_USED_LOCK(:name)"), {"name": lock},
+            )
+            assert cloud_release.migrate(release, config, "reopen", result["target"], owner)["gate"] == "open"
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize("database", ("sqlite", "mysql"))

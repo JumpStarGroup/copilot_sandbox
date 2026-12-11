@@ -17,7 +17,7 @@ from .database import database_connect_args, require_current_schema
 from .models import Base
 
 
-REVISION = "0004_pat_credential"
+REVISION = "0009_keepalive_rules"
 HOST = "mysql-sandbox-286c0155.mysql.database.azure.com"
 
 

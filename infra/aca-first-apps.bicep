@@ -29,7 +29,7 @@ resource environment 'Microsoft.App/managedEnvironments@2025-01-01' existing = {
 resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = {
   name: registryName
 }
-resource identities 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = [for role in ['api', 'worker', 'web']: {
+resource identities 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = [for role in ['api', 'worker', 'web', 'keepalive']: {
   name: 'id-sandbox-${role}'
 }]
 
@@ -53,6 +53,13 @@ var databaseEnv = [
 ]
 var targetDatabaseEnv = empty(mysqlHost) ? [] : [{ name: 'MYSQL_HOST', value: mysqlHost }]
 var publicBaseUrl = 'https://ca-sandbox-web.${environment.properties.defaultDomain}'
+var backgroundProbes = [for kind in ['Startup', 'Readiness']: {
+  type: kind
+  httpGet: { path: '/readyz', port: 8081, scheme: 'HTTP' }
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 30
+}]
 
 resource api 'Microsoft.App/containerApps@2025-01-01' = {
   name: 'ca-sandbox-api'
@@ -134,23 +141,40 @@ resource worker 'Microsoft.App/containerApps@2025-01-01' = {
           { name: 'AZURE_SANDBOX_MEMORY', value: settings.sandboxMemory }
           { name: 'AZURE_SANDBOX_IDLE_SECONDS', value: string(settings.sandboxIdleSeconds) }
           { name: 'CONDITIONAL_KEEPALIVE_ENABLED', value: string(keepaliveEnabled) }
+          { name: 'ACA_BACKGROUND_READINESS', value: 'true' }
         ])
-      }, {
+        probes: backgroundProbes
+      }]
+      scale: { minReplicas: 1, maxReplicas: 1 }
+    }
+  }
+}
+
+resource keepalive 'Microsoft.App/containerApps@2025-01-01' = {
+  name: 'ca-sandbox-keepalive'
+  location: location
+  tags: tags
+  identity: { type: 'UserAssigned', userAssignedIdentities: { '${identities[3].id}': {} } }
+  properties: {
+    environmentId: environment.id
+    workloadProfileName: 'Consumption'
+    configuration: {
+      activeRevisionsMode: 'Single'
+      registries: [{ server: registry.properties.loginServer, identity: identities[3].id }]
+      secrets: [{ name: 'app-database-url', value: appDatabaseUrl }]
+    }
+    template: {
+      containers: [{
         name: 'keepalive'
         image: backendImage
         command: ['python', '-m', 'backend.keepalive']
         resources: { cpu: json('0.5'), memory: '1Gi' }
         env: concat(databaseEnv, azureEnv, [
-          { name: 'AZURE_MANAGED_IDENTITY_CLIENT_ID', value: identities[1].properties.clientId }
+          { name: 'AZURE_MANAGED_IDENTITY_CLIENT_ID', value: identities[3].properties.clientId }
           { name: 'CONDITIONAL_KEEPALIVE_ENABLED', value: string(keepaliveEnabled) }
+          { name: 'ACA_BACKGROUND_READINESS', value: 'true' }
         ])
-        probes: [for kind in ['Startup', 'Readiness']: {
-          type: kind
-          exec: { command: ['python', '-m', 'backend.keepalive', '--healthcheck'] }
-          periodSeconds: 30
-          timeoutSeconds: 10
-          failureThreshold: 3
-        }]
+        probes: backgroundProbes
       }]
       scale: { minReplicas: 1, maxReplicas: 1 }
     }
@@ -184,7 +208,7 @@ resource web 'Microsoft.App/containerApps@2025-01-01' = {
           failureThreshold: 30
         }]
       }]
-      scale: { minReplicas: 1, maxReplicas: 1 }
+      scale: { minReplicas: 0, maxReplicas: 3 }
     }
   }
 }

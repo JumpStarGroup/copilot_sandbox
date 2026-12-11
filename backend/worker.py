@@ -1200,6 +1200,9 @@ def initialize_pat_host(client: SandboxClient, resource: SandboxResource, _owner
 
 
 def main() -> None:
+    from .aca_readiness import Readiness, enabled as readiness_enabled
+    from .aca_release_gate import activity, enabled, verify_gate
+
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--healthcheck", action="store_true")
@@ -1273,15 +1276,26 @@ def main() -> None:
         wechat_available=settings["WECHAT_BINDING_AVAILABLE"] == "true" and settings["APPROVAL_ONLY"] != "true",
         keepalive_enabled=settings["CONDITIONAL_KEEPALIVE_ENABLED"] == "true",
     )
+    required = enabled()
+    if required:
+        verify_gate(engine)
+    readiness = Readiness() if required or readiness_enabled() else None
     failures = 0
     while True:
         try:
             HEARTBEAT_PATH.touch()
-            worked = worker.run_once()
+            with activity(engine, "worker", required) as allowed:
+                if readiness:
+                    readiness.working()
+                worked = allowed and worker.run_once()
+            if readiness:
+                readiness.healthy()
             failures = 0
             if not worked:
                 time.sleep(2)
         except SQLAlchemyError:
+            if readiness:
+                readiness.failed()
             failures += 1
             LOG.error("Worker database operation failed (%s of 5)", failures)
             if failures >= 5:

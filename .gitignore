@@ -44,6 +44,7 @@ coverage/
 *.sqlite3
 *.sqlite3-*
 *.sql
+!/infra/aca-release-gate.sql
 *.sql.gz
 *.dump
 *.bak

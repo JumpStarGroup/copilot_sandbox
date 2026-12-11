@@ -1,0 +1,153 @@
+name: Trusted ACA test release
+
+on:
+  workflow_call:
+
+permissions: {}
+
+concurrency:
+  group: aca-test-release
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  candidate:
+    name: Verify fixed Release candidate
+    if: github.repository == 'JumpStarGroup/copilot_sandbox' && github.event_name == 'release' && github.event.action == 'published' && github.event.release.draft == false && github.event.release.prerelease == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.candidate.outputs.sha }}
+      notes: ${{ steps.candidate.outputs.notes }}
+      trusted: ${{ steps.trust.outputs.sha }}
+    steps:
+      - name: Resolve fixed called workflow
+        id: trust
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from urllib.request import Request, urlopen
+
+          repository = "JumpStarGroup/copilot_sandbox"
+          path = repository + "/.github/workflows/aca-release-trusted.yml"
+          run, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
+          url = f"https://api.github.com/repos/{repository}/actions/runs/{run}/attempts/{attempt}"
+          request = Request(url, headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}"})
+          try:
+              with urlopen(request, timeout=30) as response:
+                  record = json.load(response)
+              matches = []
+              for workflow in record["referenced_workflows"]:
+                  file, _, ref = workflow["path"].partition("@")
+                  if file.casefold() == path.casefold():
+                      sha = workflow["sha"]
+                      if not re.fullmatch(r"[0-9a-f]{40}", sha) or (ref or workflow.get("ref")) != sha:
+                          raise ValueError
+                      matches.append(sha)
+              if (record["event"] != "release" or str(record["id"]) != run
+                      or str(record["run_attempt"]) != attempt or len(matches) != 1):
+                  raise ValueError
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                  output.write(f"sha={matches[0]}\n")
+          except (ValueError, KeyError, TypeError, AttributeError, OSError):
+              raise SystemExit("Could not verify the fixed reusable workflow.") from None
+          PY
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: JumpStarGroup/copilot_sandbox
+          ref: ${{ steps.trust.outputs.sha }}
+          path: trusted
+          persist-credentials: false
+      - id: candidate
+        name: Verify Release, Tag, main and CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 trusted/scripts/azure/release_gate.py
+
+  publish:
+    name: Publish to ACA test
+    needs: candidate
+    environment: aca-test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+      id-token: write
+    env:
+      AZURE_EXTENSION_USE_DYNAMIC_INSTALL: 'no'
+      AZURE_CORE_COLLECT_TELEMETRY: 'false'
+      AZURE_CORE_ONLY_SHOW_ERRORS: 'true'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: JumpStarGroup/copilot_sandbox
+          ref: ${{ needs.candidate.outputs.trusted }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: JumpStarGroup/copilot_sandbox
+          ref: ${{ needs.candidate.outputs.commit }}
+          path: candidate
+          persist-credentials: false
+      - name: Verify approval, reserve release and prepare immutable images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVAL_CANDIDATE_SHA: ${{ needs.candidate.outputs.commit }}
+          APPROVAL_NOTES_HASH: ${{ needs.candidate.outputs.notes }}
+          TRUSTED_WORKFLOW_SHA: ${{ needs.candidate.outputs.trusted }}
+          ACA_RELEASE_GITHUB_ENVIRONMENT_ID: ${{ vars.ACA_RELEASE_GITHUB_ENVIRONMENT_ID }}
+          ACA_RELEASE_AZURE_CLIENT_ID: ${{ secrets.ACA_RELEASE_AZURE_CLIENT_ID }}
+          ACA_RELEASE_AZURE_TENANT_ID: ${{ secrets.ACA_RELEASE_AZURE_TENANT_ID }}
+          ACA_RELEASE_OIDC_SUBJECT: ${{ secrets.ACA_RELEASE_OIDC_SUBJECT }}
+          ACA_RELEASE_ACA_ENVIRONMENT_ID: ${{ secrets.ACA_RELEASE_ACA_ENVIRONMENT_ID }}
+          ACA_RELEASE_REGISTRY_ID: ${{ secrets.ACA_RELEASE_REGISTRY_ID }}
+          ACA_RELEASE_MIGRATION_JOB_ID: ${{ secrets.ACA_RELEASE_MIGRATION_JOB_ID }}
+          ACA_RELEASE_API_ID: ${{ secrets.ACA_RELEASE_API_ID }}
+          ACA_RELEASE_WORKER_ID: ${{ secrets.ACA_RELEASE_WORKER_ID }}
+          ACA_RELEASE_KEEPALIVE_ID: ${{ secrets.ACA_RELEASE_KEEPALIVE_ID }}
+          ACA_RELEASE_WEB_ID: ${{ secrets.ACA_RELEASE_WEB_ID }}
+          ACA_RELEASE_MYSQL_HOST: ${{ secrets.ACA_RELEASE_MYSQL_HOST }}
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/aca-azure
+        run: python3 trusted/scripts/azure/aca_release.py prepare
+      - name: Save release image manifest
+        id: manifest
+        if: ${{ hashFiles('aca-release-images.json') != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aca-release-images-${{ github.run_attempt }}
+          path: aca-release-images.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 90
+      - name: Apply migration if needed, roll out and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVAL_CANDIDATE_SHA: ${{ needs.candidate.outputs.commit }}
+          APPROVAL_NOTES_HASH: ${{ needs.candidate.outputs.notes }}
+          TRUSTED_WORKFLOW_SHA: ${{ needs.candidate.outputs.trusted }}
+          ACA_RELEASE_GITHUB_ENVIRONMENT_ID: ${{ vars.ACA_RELEASE_GITHUB_ENVIRONMENT_ID }}
+          ACA_RELEASE_AZURE_CLIENT_ID: ${{ secrets.ACA_RELEASE_AZURE_CLIENT_ID }}
+          ACA_RELEASE_AZURE_TENANT_ID: ${{ secrets.ACA_RELEASE_AZURE_TENANT_ID }}
+          ACA_RELEASE_OIDC_SUBJECT: ${{ secrets.ACA_RELEASE_OIDC_SUBJECT }}
+          ACA_RELEASE_ACA_ENVIRONMENT_ID: ${{ secrets.ACA_RELEASE_ACA_ENVIRONMENT_ID }}
+          ACA_RELEASE_REGISTRY_ID: ${{ secrets.ACA_RELEASE_REGISTRY_ID }}
+          ACA_RELEASE_MIGRATION_JOB_ID: ${{ secrets.ACA_RELEASE_MIGRATION_JOB_ID }}
+          ACA_RELEASE_API_ID: ${{ secrets.ACA_RELEASE_API_ID }}
+          ACA_RELEASE_WORKER_ID: ${{ secrets.ACA_RELEASE_WORKER_ID }}
+          ACA_RELEASE_KEEPALIVE_ID: ${{ secrets.ACA_RELEASE_KEEPALIVE_ID }}
+          ACA_RELEASE_WEB_ID: ${{ secrets.ACA_RELEASE_WEB_ID }}
+          ACA_RELEASE_MYSQL_HOST: ${{ secrets.ACA_RELEASE_MYSQL_HOST }}
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/aca-azure
+          TRUSTED_ARTIFACT_ID: ${{ steps.manifest.outputs.artifact-id }}
+          TRUSTED_ARTIFACT_DIGEST: ${{ steps.manifest.outputs.artifact-digest }}
+        run: python3 trusted/scripts/azure/aca_release.py deploy

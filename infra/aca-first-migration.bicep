@@ -37,7 +37,7 @@ resource migration 'Microsoft.App/jobs@2025-01-01' = {
     environment: 'poc'
     sourceHash: sourceHash
     webDigest: webDigest
-    migrationRevision: '0004_pat_credential'
+    migrationRevision: '0009_keepalive_rules'
   }
   identity: {
     type: 'UserAssigned'

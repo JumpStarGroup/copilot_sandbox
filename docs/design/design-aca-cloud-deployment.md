@@ -1,4 +1,154 @@
-# 平台 ACA 云部署方案初稿
+# 平台 ACA 云部署设计
+
+## A. 当前方案：使用 GitHub Actions 更新已有 ACA 测试环境
+
+- 任务：`aca-cloud-deployment`；修订：**r12，2026-12-11**；角色：`SDLCRole_Architect`；状态：**已获人类批准，可交 Dev 实施**。真实启用仍受 §C.6、§D 及 §E 的前置条件约束。批准来源见 §F。
+- 输入：[需求 r16 及八条 AC](../requirements/req-aca-cloud-deployment.md#4-验收标准)、[#1 r16 变更记录](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7607936312)。本次对话用户于 **2026-12-11 10:48 +08:00** 明确“我确认了需求变更，请按照需求变更，完成最新的设计!”。这是 r16 需求确认，不是 r12 技术批准；Issue 正文仍为历史首发。本轮记录确认依据，不改写 PM 需求产物。
+- 工作目录：`C:\source\copilot_sandbox.worktrees\wechat-acp-integration-copilot-sandbox`；分支 `agents/aca-actions-existing-env`，调查基线 `4e8c00f` 加已有未提交发布实现，保留既有改动。遵循[工作流](../PROJECT-WORKFLOW-ROLES-DEV-TEST.md)和 [README](../../README.md)。
+- 正式 Release 经审批后，协调发布到已有 ACA 测试环境的 **web、API、worker、keepalive** 四个独立 App，按需迁移已有 Azure MySQL。范围不含创建/拆分真实 App、生产发布、数据库备份编排、重做调度或改变 Sandbox 生命周期。下半部分为历史首发设计，不继承其 `push: main`、手动发布入口或 §2.5 的旧 worker 协议。
+- 关联 [Issue #1](https://github.com/JumpStarGroup/copilot_sandbox/issues/1)，已按授权用 MCP 读取正文与评论；MCP 未提供评论写入工具，已按既有授权用 `gh` 追加并读回核验 [r9 设计待批准评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7545894748)和[设计批准与 Dev 交接评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7546034086)（ID `7546034086`）。只追加评论，未改 Issue 正文、状态或标签。本轮不执行环境配置或发布。
+- r10 依据：[用户确认的简化方向](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7555577529)和 [Dev 记录](../development/dev-aca-cloud-deployment.md)。
+- 已按既有授权用 `gh` 追加并读回 [r10 待批准评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7555720676)（ID `7555720676`），未修改 Issue 正文、状态或标签。
+- r11 历史依据：2026-12-10 20:20 +08:00 用户确认分项配置，20:27 要求考虑环境间共用 Registry；见 [#1 输入核对](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7585760863)。当时沿用 r15；r12 改用已确认的 r16。
+- 已按既有授权用 `gh` 追加 [r11 待批准评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7586019401)（ID `7586019401`），并用 MCP 读回核对；未修改其他 Issue 字段。
+- **批准依据**：用户于 2026-12-10 20:31 +08:00 明确批准 r11 并要求完成；该决定不授权生产发布、真实环境改动或部署。
+
+## B. 候选、审批与镜像
+
+`正式 Release → 只读校验并展示候选 → 独立人工审批 → 串行读回四个目标 → 构建并推送 → 只读判定是否需要迁移 → 有迁移才排空/停写/升级 → 更新并核验四个 App → 记录实际结果`
+
+1. **候选固定。** 入口仅订阅 `release: published`。在任何 Environment job 之前，验证组织仓库、`refs/tags/...`、正式且非草稿、非预发布；按事件的 Release ID 读回当前 Release 与 Tag，将附注标签解析到 commit，并与事件的 `github.sha` 一致性校验。不能以 `target_commitish`、`Latest` 或当前 main 代替候选 SHA。正式版本约定 `vMAJOR.MINOR.PATCH`（三段十进制整数，各最多 10 位，不含前导零及预发布后缀），构建输入为 `Release ID + Tag + commit SHA`。启用不可变 Release 和发布 Tag 保护；Release 被删除、变为预发布或身份不匹配时阻断。单独推 Tag、合并、编辑说明均不是入口。
+2. **审批看得见候选。** 只读 job 确认 SHA 是受保护 `main` 的祖先或当前提交，按白名单核对该 SHA 上指定可信 CI 工作流的成功结果，不以 PR head、同名外部检查或 `skipped`/`neutral` 替代。发布者在 Release 说明中填写用户可读的功能、修复及迁移/停机提示，可标记某类“无”；审批者在 Actions 核对该 Release、Tag、SHA、CI 和候选的迁移约束。没有独立审批，不能登录 Azure、构建发布镜像、写 ACR、启动 Job 或更新应用。Environment 使用中性名称（候选 `aca-test`），限制发布 Tag，配置 Required reviewers、禁止自批和绕过；无实际门禁则不启用。等待期间 main 前进不变更候选；批准后在任何 Azure 变更前再校验 Release 身份、Tag、CI 和审批关联。
+3. **候选不决定云端权限。** Tag 内入口只调用以完整 SHA 固定的受保护可复用工作流；后者负责只读校验和受保护发布 job。Azure OIDC 的精确 subject 同时约束当前组织仓库、Environment、`event_name=release` 和 `job_workflow_ref` 的路径及固定 SHA；验实际 subject 格式和 issuer/audience，不信任只匹配仓库或 Environment 的回退凭据。切换可信工作流 SHA 时先另获授权变更信任，停用旧信任后再放行新版。发布编排、脚本及第三方 Actions 均用受审固定 SHA，不从候选检出的脚本获得 Azure 凭据；不接收可改目标、命令、工作流或权限的 caller 输入，不使用 `secrets: inherit`。只有受保护发布 job 可取 OIDC token，其他 job 仅有必要的 GitHub 读权限。
+4. **审批后才产出镜像。** 在隔离 runner 从候选 SHA 检出允许列表构建上下文，复用 [后端 Dockerfile](../../backend/Dockerfile)和 [ACA web Dockerfile](../../frontend/Dockerfile.aca)，不读取 `.env`、本机仓库或已存凭据。候选构建指令只在容器构建环境运行，不挂载 runner 凭据、Docker socket 或宿主目录，不传 Azure/GitHub token。受信发布步骤以短期 ACR 权限推送且读回指定 ACR 的实际 `linux/amd64` digest；应用全用 `repository@sha256:…`。API、worker、keepalive 和迁移 Job 共用同一 backend 候选 digest，web 用另一个，四 App 不独立选择候选版本。禁止从浮动标签部署，禁止把相同版本悄悄改指另一 digest；发布动作开始后恢复必须使用原清单镜像，不重建替换。
+
+## C. 目标、迁移与应用切换
+
+### C.1 分项配置：沿用 r11，增加 keepalive 目标（r12）
+
+在 GitHub 仓库 **Settings → Environments → `aca-test`** 内配置以下 12 项（1 个 Variable、11 个 Secrets）。GitHub Environment 数字 ID 可公开，填 **Environment variables**；其余标识和地址不向公开日志披露，填 **Environment secrets**。每个值填原文，不包 JSON 或额外引号。只有身份、固定信任或目标变更才更新；不为每次发布补填配置或基线。
+
+| 键 | 放置位置 | 填什么 |
+| --- | --- | --- |
+| `ACA_RELEASE_GITHUB_ENVIRONMENT_ID` | Variable | GitHub `aca-test` 的数字 ID；由 Environment API/获准管理员确认，不是 Azure 资源 ID。 |
+| `ACA_RELEASE_AZURE_CLIENT_ID` | Secret | 发布专用 Entra 身份的 Application/Client ID，不是对象 ID 或应用运行身份。 |
+| `ACA_RELEASE_AZURE_TENANT_ID` | Secret | 上述发布身份的 Directory/Tenant ID。 |
+| `ACA_RELEASE_OIDC_SUBJECT` | Secret | Azure 联合凭据的精确 Subject，须与实际 GitHub `sub` 一致，绑定仓库、`environment:aca-test`、`event_name:release` 及受信工作流路径和固定 SHA。不填 token 或 client secret。 |
+| `ACA_RELEASE_ACA_ENVIRONMENT_ID` | Secret | 已有 ACA Environment 的完整 ARM ID，类型 `Microsoft.App/managedEnvironments`。 |
+| `ACA_RELEASE_REGISTRY_ID` | Secret | 已有 Azure Container Registry 的完整 ARM ID，类型 `Microsoft.ContainerRegistry/registries`；不是 `*.azurecr.io`。 |
+| `ACA_RELEASE_MIGRATION_JOB_ID` | Secret | 已有专用迁移 Job 的完整 ARM ID，类型 `Microsoft.App/jobs`。 |
+| `ACA_RELEASE_API_ID` | Secret | API App 的完整 ARM ID，类型 `Microsoft.App/containerApps`。 |
+| `ACA_RELEASE_WORKER_ID` | Secret | worker App 的完整 ARM ID，类型 `Microsoft.App/containerApps`。 |
+| `ACA_RELEASE_KEEPALIVE_ID` | Secret | **独立 keepalive App** 的完整 ARM ID，类型 `Microsoft.App/containerApps`；不是 worker App 的 ID、其容器名或 Sandbox ID。 |
+| `ACA_RELEASE_WEB_ID` | Secret | web App 的完整 ARM ID，类型 `Microsoft.App/containerApps`。 |
+| `ACA_RELEASE_MYSQL_HOST` | Secret | 已批准的 `*.mysql.database.azure.com` 主机名，不填用户名、密码或连接串。 |
+
+**读取和失败边界。** 仅[受信工作流](../../.github/workflows/aca-release-trusted.yml)固定 `environment: aca-test` 的发布 job，在 `prepare` 和 `deploy` 步骤显式映射同一白名单。候选验证、CI、构建上下文与其他 job 不消费这些值。不添加 caller 目标/环境参数，不用 `toJSON(secrets)`、`secrets: inherit`、自动发现、默认值或旧 JSON 回退。[发布脚本](../../scripts/azure/aca_release.py)检查四个互异且同订阅、同 ACA Environment 的目标；缺项、错误格式、角色不符或 worker 双容器均在发布改动前阻断，不自动创建或拆分 App。错误只报告固定键名/结果码。运行时凭据留在 Azure，不恢复人工配置指纹或基线 digest。
+
+**作用域和切换。** `ACA_RELEASE_*` 预留给 Environment；管理员在启用、变更或迁移前确认仓库/组织级没有同名且对本仓库可见的变量或 Secrets。[GitHub 的同名 Secret 优先级](https://docs.github.com/en/actions/reference/security/secrets)不等于“只从 Environment 取值”：缺失时可能解析到上级值；运行时拿到值不能证明其来源。不要在上级做默认配置，也不为自检增加秘密清单读取权限。环境维护者与 Azure RBAC 仍须独立把关。尚未启用时直接配置分项，不需创建旧 JSON；若已为 r10 预填 JSON，确认无进行中或待对账的运行，停用旧入口，再由获准管理员录入并核对全部分项，切换 caller 固定 SHA 与对应联合信任，撤除旧 JSON 和旧信任后才启用。不要在审批排队、运行或对账期间逐项更新；避免新旧值混搭。不改检查点、镜像清单或数据库。切换不通过就保持停用，不用双读、覆盖或自动降级来放行。
+
+### C.2 未来多环境与共用 Registry（本次不启用生产）
+
+| 可共用 | 必须隔离 |
+| --- | --- |
+| 发布脚本/配置键名、候选代码及同一 ACR 实例（满足下述条件时）。如果选同一实例，在各自 Environment 下的 `ACA_RELEASE_REGISTRY_ID` 填**相同资源 ID**，各保存一份，不升级为仓库级默认值。 | GitHub Environment、数字 ID、独立审批与 OIDC 发布身份、Azure 权限、ACA 四应用/迁移 Job、MySQL 目标及维护状态和账号、运行时 Secrets、并发组及各自 web App 的 `release-checkpoint`。Tenant ID 等标识可相同，不代表主体、凭据或权限可共用。 |
+
+- **只共用 ACR 实例，不共用可写镜像库。** 当前测试继续用既有 `sandbox-backend`、`sandbox-web`，不改镜像名称、基线或现存 ACR 权限。未来同一 ACR 里的生产应使用独立的库，例如 `prod/sandbox-backend`、`prod/sandbox-web`。按[微软 ACR 仓库级 ABAC](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-rbac-abac-repository-permissions)，共享 ACR 要在 Azure 侧用带仓库条件的 `Container Registry Repository Writer`（发布）和 `Container Registry Repository Reader`（运行时拉取）；仅靠前缀、SHA/digest 或工作流检查不构成权限隔离。共享前须核对两边及继承角色：测试发布身份不能写生产库或改 ACR 全局设置，生产只从批准的生产库拉取，不给测试全库 `AcrPush`，不为此开启 ACR 管理员账号。共享会连带限额、连通性、保留策略及故障影响；无法落实或验证隔离时，用独立 ACR，不降低权限门禁。ABAC 切换可能影响旧 `AcrPull`/`AcrPush`，属于后来单独评估的配置变更。
+- **不由测试发布顺带做生产发布。** 当前 `release: published` 仍只选由受信代码固定的 `aca-test`；保留现有同订阅及 ACR/应用的校验，不为预留而增加生产 job、动态环境/镜像库输入、跨订阅支持或写权限。未来生产单独设计经授权的版本晋级（须验证候选通过测试的 digest 与证据、有独立审批、按 digest 发布，不照搬浮动 Tag 或允许测试主体写生产库）、封闭的环境路由及身份/状态隔离；生产触发方式与真实环境配置不在本次批准范围。
+
+### C.3 四个 App 的拓扑、配置和就绪
+
+| App | 期望运行契约 | 发布核验 |
+| --- | --- | --- |
+| API | 现有内部 ingress，扩缩容策略不变，唯一 `api` 容器。 | 目标 revision 就绪、现有内部路由指向该 revision；通过公开 web 代理的 `/api/health` 验证 API 和数据库。 |
+| worker | 无 ingress，唯一 `worker` 容器，正常 `minReplicas >= 1`，容量单独管理。 | 目标 revision 就绪且至少一个健康运行副本；检查工作循环初始化、数据库/所需 schema 以及循环进展。 |
+| keepalive | 无 ingress，唯一 `keepalive` 容器，正常 `minReplicas >= 1`，容量单独管理，以 `python -m backend.keepalive` 运行。 | 目标 revision 就绪且至少一个健康运行副本；检查初始化、schema 和规则可读。关闭派发时维护循环仍须健康。探针不对 Sandbox 发请求。 |
+| web | 现有公开 HTTPS，唯一 `web` 容器，按 HTTP 需求伸缩，允许 `minReplicas=0`。 | 空闲缩零不等于失败。先校验目标模板/revision 和路由归属，再对既有入口作有限次数的无副作用 HTTP 请求唤起 web；在同一验证窗口确认候选 revision 健康并通过首页及代理 API 探测。未能证明路由归属、冷启动超时或只看到旧 revision 的成功响应均不通过。 |
+
+- 所有 App 使用 Single revision；不把 Single revision 当作“没有重叠副本”的保证。使用实时模板定向 PATCH **image 和 revision suffix**，保留非目标配置；不回写 Bicep、旧模板、Secrets、入口、探针或 scale。读回 ARM 操作终态、实际容器镜像、活动且最新就绪 revision、运行和健康状态；API/web 再检查路由。检查失败则不标成功，不因非关键合法配置变化比较整份配置。
+- 两个后台 App 采用 [ACA 支持的 HTTP Startup/Readiness 探针](https://learn.microsoft.com/en-us/azure/container-apps/health-probes)，仅探测容器端口（建议 `8081`，`GET /readyz`，200/503），不配置 ingress、不暴露额外端口路由。探针读进程内状态，不执行网络业务命令；以启动校验、最近一次成功的有界数据库/循环进展和已知在途阶段的截止时间判断，不能仅检查进程或 TCP 存活，也不因合法长任务未结束而误杀。不新增按业务延迟重启容器的 liveness 探针；须实测 ACA 探针与长任务阈值。维护暂停但进程、schema 及门禁健康时仍可报告就绪，供重新开门前验证；不可读、不合法或超时才报 503。
+- **配置归属**：在目标测试环境获准启用时，由管理员将 API、worker、keepalive 中实际消费的 `CONDITIONAL_KEEPALIVE_ENABLED` 配置为一致的 `true`；显式关闭时一致为 `false`。受信发布验证受影响组件的显式值一致、并保留现场值，不每次覆盖；不修改 `.env.example`、应用通用默认值、其他功能开关或其他环境。开启前验证状态/egress/固定命令权限、容量、费用、不唤醒与有效保活证据；不在常规发布探测中执行 Sandbox 命令。keepalive 使用独立运行身份，限制至批准目标的必要操作与 ACR 拉取；现有 MySQL 运行账号及 Secret 引用由管理员按边界配置，不进入 GitHub。
+- **模板与现网分开**：[首发 App 模板](../../infra/aca-first-apps.bicep)现有 worker sidecar、`exec` 探针与固定 web 副本不满足上述目标。Dev 对模板和配套首发入口/身份前置、输出和测试做最小一致性修订（worker 去掉 sidecar、单独 keepalive、ACA HTTP 探针、web 的 HTTP 弹性），本任务不执行首发。真实已有环境的拆分、身份/探针/scale 和开关配置是另获授权的定向准备，**不得对现存环境重跑首发**。切换时不允许 sidecar 与独立 keepalive 同时派发，旧版无法证明安全退场则不切换。
+
+### C.4 数据库检查：版本号、实际结构与在途状态分别验证
+
+1. 复用同环境的私网 ACA Manual Job，沿用专用 DDL 账号 Secret 引用和最小拉取身份、并行度/完成数 `1`、平台重试 `0`；只覆盖单次执行的候选镜像、固定子命令及参数。不能复用有管理员或 Sandbox 权限的 Job；不改持久 Job、网络、Secrets 或本机库。继续复用 [TLS 与 Alembic 连接入口](../../migrations/env.py)，不调用[空库首发迁移](../../backend/cloud_first.py)。
+2. [已有库迁移入口](../../backend/cloud_release.py)的 `inspect` 只读验证库/账号/TLS、单一已知 Alembic 源/目标和祖先路径、按源 revision 应存在的结构。保留核心及微信现有检查和跨 `0007_wechat_attempts` 的在途保护，披露旧二维码失效影响。达到 `0008_conditional_keepalive` 时核对计划/尝试表及迁移声明的必要列、租约/状态/派发字段、主键和关键索引；达到 `0009_keepalive_rules` 时再核对规则表及其必要列、匹配域字段长度、尝试的 `rule_version` 和有效的单例规则记录（复用[规则解析](../../backend/keepalive_rules.py)，接受合法的管理员修改，不重置默认规则或改历史）。表提前出现、列或种子缺失、部分 DDL、多 head/空库/未知谱系均阻断，不 `stamp`。`upgrade` 后和重跑同 head 时采用同一探针，不以版本号替代结构验证。未来迁移由候选补齐其前置和关键后置结构检查。
+3. 非空工作检查覆盖普通资源的未完成操作、预约/租约和对账状态，微信活跃阶段、关联操作、租约和未知状态，以及保活计划的持有/残留租约和保活尝试 `prepared`、`dispatching`、尚未对账的 `unknown`。未来的计划下次检查时间只是调度数据，不算在途；租约过期、历史保留期结束或未返回命令结果不算安全结束。迁移模式下停止清理在途证据；历史记录不能因为保留期或到期处理而在当前维护中变成可放行。只报告类别和状态码，不把业务对象或历史内容写入发布输出。
+4. `upgrade` 须持现有按库隔离 MySQL advisory lock，使用同一连接重新检查预期 `source/target`、本次关闭状态、无在途及所有迁移前置，执行到明确目标，再验 schema。锁只协调迁移，不靠它约束业务写入，也不把 MySQL DDL 视为可事务回退。现有 `inspect`/`upgrade` 加固定 `drain`/`fence`/`reopen` 子命令，`fence` 未排空返回 `busy` 或 `reconciliation_required`，不改门闩；不再用旧 `idle` 结果直接放行。只接收受信生成的候选/预期 head 与 run/attempt 关联参数，不接受 SQL、连接串或任意命令。每次 Job 结果绑定 run/attempt、步骤序号、镜像和 ARM execution，要求控制面终态和唯一结构化结果相符；查不到、矛盾或超时即对账，不推断执行未发生。不扩大日志权限来补结果。
+
+### C.5 迁移专用停写门禁：短事务登记、持久门闩、Azure 停机复核
+
+当前 [worker](../../backend/worker.py)领任务后可能跨多轮等待外部结果；[keepalive](../../backend/keepalive.py)会认领计划、记录准备/派发，关闭功能后仍清理历史；[API](../../backend/app.py)连部分 GET（如 OAuth 回调）也可能写库。单次 `idle` 查询、停止 web、关闭功能开关或仅用 DDL 锁均不能证明安全。
+
+**最小协调协议**：在同一个获准测试库内预置两张固定 InnoDB 控制表（`aca_release_gate` 单例和 `aca_release_inflight` 活动登记），仅用于这条 ACA 发布路径，不承载业务队列、不替换租约。门禁记录协议版本、`open | draining | fenced`、所属发布 run 和候选标识；活动记录只含随机内部 ID、组件/工作类别、UTC 起始时间。不存业务数据、凭据、命令参数；不做超期自动清除。受信 Job 以预期状态及拥有者条件推进并读回，普通发布仅使用已预置表，不在第一笔迁移前动态建表。当前启动入口无此能力；目标 API/两后台组件及候选需通过一个明确的 ACA 专用配置启用同版协议（建议 `ACA_RELEASE_GATE_REQUIRED=true`），检测缺表、错库、版本错或读写错误时不执行业务；原生与本机 Compose 不启用，不改其表集合/流程。Web 无数据库写入，不实现数据库门禁。
+
+- **登记与关闭同一行串行化**：每项工作在任何副作用前，以短事务锁定 gate 单例、校验状态并插入活动记录，事务成功提交才执行。关闭动作也锁同一行；因此抢在关闭之前的工作有持久证据，之后的工作读到关门状态。活动登记在本地工作及最后写入结束后才释放；异步业务若交给现有持久队列，必须先完成队列提交并由对应在途检查继续覆盖。已登记步骤的后续数据库写入不靠事务长期持锁。进程崩溃、事务回包丢失、数据库断线或远端状态未知时不得依据超时删除记录或重放。普通/微信任务优先沿用既有对账机制；保活没有可复用的未知结果关闭入口。若能独立证明保活对应执行已终止且不存在待执行请求，获准人员才可在受限证据中留存依据，并在协调表写入精确关联该次尝试的终态确认，保留原业务 `unknown` 历史；`fence` 仅认可与该条记录匹配的确认。无法证明时保持阻断，不新增面向用户的对账接口。
+- **覆盖位置**：API 在有副作用的请求/请求钩子之前登记（包括非写方法可能触发的更新），可统一包住业务请求；只豁免确认纯只读的健康路径。worker 以每次 `run_once` 的普通/微信领取与处理为边界；keepalive 覆盖扫描、每一轮领取派发及每个有界历史清理批次。若存在其他直接写库客户端/定时任务，必须有获准的隔离控制及停止证据；没有这项证据则不启用迁移。运行身份不增加 ARM 权限；受信发布身份不直连 MySQL，Job 使用既有库账号边界。
+- **有迁移时序**：
+  1. Release 说明继续声明 `Mode: maintenance`、准确的 `Schema` 起讫和 UTC `Window`；发布人尽量提前通知用户窗口及影响，不增加自动通知。审批人检查通知安排、候选、可用预算及已有按本次 attempt 的批准；进入窗口后才改门禁。候选不可信、预检发现其他写入者或预算不足时不启动停写。
+  2. Job 把 `open` 置为本次 `draining`：API 不接收新的业务工作，keepalive 不再开始新轮次或清理批次；已登记的工作可完成，旧 worker 仅消费已受理的普通/微信任务及其后续阶段，不接入新业务。处理中任务不强制停止。窗口内若 web 仍可访问，API 对新请求返回 503 和固定 `maintenance_in_progress`，沿用现有前端错误呈现及语言约定，不提示提交成功或自动重试非幂等动作；web 停止后可能暂时不可达。Sandbox 条件保活可能中断，不主动停止或唤醒 Sandbox。
+  3. **原子封门**：Job 在 gate 行锁内，用当前读确认同一拥有者、无活动登记，且 §C.4 的普通、微信、保活在途均结束；满足才同时提交 `fenced`。同一把行锁保护登记，故查询后不能再抢到任务。`draining` 期间有合法既有待处理任务时有界等待；出现无法对账的未知、超时或证据缺失则不强停、不迁移，保留可核查状态。不能仅靠返回 `idle` 放行。
+  4. **物理停止与二次验证**：先停止 web，再停止 API、worker、keepalive。每次等待 ACA 操作终态，并读回 `Stopped` 和完整 revision/replica 证据，要求所有旧副本为零且无在途控制面写操作。缺字段、列表不完整、权限不足、意外重启或副本未归零，一律阻断；HTTP 503/副本恰好为零不能代替 `Stopped`。重读四 App、其他写入者隔离证据及 Job 状态，最后由 `upgrade` 在数据库连接内复核 `fenced`、登记/业务在途和迁移前置后才做 DDL。门闩持久化，runner/Job 重启或锁连接丢失不会恢复业务。
+  5. **恢复**：明确确认迁移成功及目标 schema 后，保持门闩关闭，按 **API → worker → keepalive → web** 更新、启动及核验；闭门仅允许只读健康探测，验证四 App digest、revision、副本和既有入口。随后由 Job 对同一拥有者、目标 schema 和空闲状态做条件 `fenced → open` 并读回，再做首页、`/api/health`（HTTP 200，`status=ok`、`database=ok`）及四 App 最终复核，最后记 `verified`。窗口耗尽不继续发起新迁移/切换动作；已发起的动作等待终态或对账，不假定被窗口截止取消。
+- **无迁移**：`inspect` 证实 schema 与结构匹配、门闩为 `open`，已审阅旧新 API/web 接口和后台任务版本可短时共存时，执行 `rolling`：按相同顺序更新，每步等目标就绪。跳过维护模式、门闩状态写入、停启和 DDL。不能证明共存则阻断候选，不借无 DDL 发布偷偷进入停写；调整候选或另提经确认的操作方案。`maintenance` 仅用于有迁移（已对账且迁移完成的同候选续跑除外）。API 健康与后台启动保留 schema head 守卫，不能将“仅新增列”当作旧镜像兼容证明。
+
+### C.6 新协议首次启用前的准备（不在常规 Release 内）
+
+- 先盘点已有拓扑、实际 schema、全部写入者、正在执行的操作及真实权限；首发模板不证明已部署状态。环境负责人比对获批后端构件、启动命令及有效配置，确认所有可运行的 API/worker/keepalive revision 均遵守同一门禁；单凭 Azure 健康、配置键或镜像地址无法证明旧进程配合排空。
+- 真实启用须另获授权：在**已独立证实旧工作排空并停止全部写入者**的准备窗口，由管理员使用既有隔离 Job/账号，对现有库一次性建立、校验并初始化门禁控制表；它们不改变业务表或 Alembic head，不放入第一次受该门禁保护的迁移链。准备前明确 DDL 和验证步骤，若结果未知先检查两表/初始行，不能盲目再建或把缺表当 `open`。准备完成后用与现场业务 head 兼容的已审阅构件验证协议及四 App 基线。若实际 legacy 没有可证实的封流/排空手段（尤其仍有派发能力的 sidecar），**阻断真实接入**，由环境负责人先提交单独的遗留切换与验收方案；不以关闭开关、强杀旧任务或仅等待静默时长替代。没有此能力不妨碍 Dev 用合成目标开发验证。
+- **不能用第一个正式 Release 补齐自己的前置条件。** 当前 keepalive 启动即检查 schema 和规则，即便派发关闭也须满足：若现场早于 `0009_keepalive_rules`，不能直接拿当前 keepalive 镜像建立健康基线再期待该 Release 补迁移。由环境负责人在上述独立授权的准备窗口，先用获准方式排空停止旧写入者，检查实际结构及必需迁移并完成相容基线的准备，或提供与现场 schema 兼容且支持门禁的已审阅四 App 基线；均须验证实际结果后才初始化 v2。常规 Release 不跳过第四 App 就绪或缺表检查，也不借机创建资源、执行未获准的遗留迁移或默认开启实际派发。
+
+## D. 并发、重跑与恢复
+
+- **环境一条写入链。** 受信工作流用与 Tag、SHA 无关的固定环境级 Actions 并发组，从进入审批队列到结果落档覆盖整个发布，`cancel-in-progress: false`。采用 `queue: max`；并发组不等于 FIFO、账本或 Azure 锁，队满被取消须显示为未发布，不补发任意 SHA。启用前证明并发作用域及无第二个发布写入路径；管理员不在运行期间并行改目标，紧急处置须先禁用该发布路径并确认所有在途 ARM 操作和 Job 的实际状态。
+- **协议 v2，水位不变。** 沿用现有 web App 的单一 Azure tag `release-checkpoint`，只 merge 该键。v2 显式代表四 App 及维护门闩协议，保留候选版本/Release ID/SHA、run/attempt 与阶段，增加按 keepalive 停、更新、启的阶段和 `drain`、`fence`、`reopen` 等动作阶段。不再塞第三个候选 digest：`verified` 的两个槽仍是 backend/web，backend 映射 API、worker、keepalive；`verified` 的语义是**四者**均已核验。继续遵守 [Azure tag 256 字符上限](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/tag-resources#limitations)，实现时测试最大合法输入的整个值；超长/缺失/非法阶段均拒绝。数字版本和可信 `main` 祖先关系仍是门禁，不依赖队列顺序或 `Latest`。
+- **v1 不自动晋级。** 首次无历史发布时，经授权的管理员根据实际四 App、协议、schema 和可信 `main` 基线设置 `2|closed|-|0|<已核实基线 SHA>|0|0|0`。有 v1 tag 时先停用旧受信入口并核对所有执行终态；v1 `verified` 只说明三 App 历史结果，v1 `retryable`/在途状态只用旧契约结案，不交给 v2 续跑。随后独立核对四 App 真实健康及兼容性，由获准管理员在留存原状态后写 v2 `closed`，保留已有最高候选版本、Release ID、SHA、原 run/attempt 水位；不将 v1 `verified` 改名为 v2 `verified`，不凭空补第四个 digest。v2 只接受符合新协议的清单与检查点。停用旧发布信任、迁移水位、启用固定新工作流 SHA 按顺序完成，不允许两个版本并行写入。
+- **从 Azure 验基线**：独立审批后、`reserved` 前读回四 App 的模板及唯一活动/最新就绪 revision；镜像一致、为获准仓库中的 `@sha256:…`，并按 §C.3 核验就绪（web 零副本时允许有界冷启动探测）。API、worker、keepalive 的现场基线分别读，初次接入/对账后不假定三者历史 digest 相同，但须有证据证明这些版本能共用实际 schema 与门禁；首次/人工恢复还需独立结构与健康证据。`closed` 才能采纳现场基线；`verified` 必须与检查点两个 digest 映射的四角色一致，包括 keepalive，不自动接受健康但换过镜像的 App。
+- **绑定不可覆盖清单**：以原 run/attempt 与校验哈希绑定清单 v2（含候选身份、切换模式与预期起讫 head、两个候选 digest、`base` 四角色的独立 digest）。不把 ARM ID、完整 revision、主机名或配置放入公开清单。构建后首次 Job 或 App 动作前再读四 App，与 `base` 及 §C.3 比较；发现变化阻断，不重新采样继续。`retryable` 只接受原清单各 App 的基线或候选镜像，能区分在维护中已停止与无故不健康；不使用三角色清单，不重建候选替换原镜像，不接受缺失或哈希不符的清单。
+- **先留证再发请求**：先读回 `reserved`，每个 Job、门闩变更、停更启及最终核验前记录对应阶段，使用原 run、当前 attempt 和受信步骤关联 Azure 回执；门闩归属绑定原 run/候选，允许经对账的新 attempt 续跑。故障、取消或窗口结束不会自动开门或让后续候选越过检查点；只按实际证据标记完成、失败或未知。若开门成功但写 `verified` 前中断，先核对门闩实际打开、四 App、schema 和已发出动作终态；不能假定打开失败、重复开关门或重复迁移。公开输出不泄露活动记录。
+- **同候选续跑**：获准管理员对账 Azure 执行、门闩归属、在途记录、schema/部分 DDL 和四 App 后才能设 `retryable`。在原 Release 上重新独立审批，使用原清单；先跑 `inspect`。若仍在原 schema 且有确证未执行 DDL，必须从相符的门闩状态继续并重验全部迁移前条件；若已到目标且实际结构通过、此前迁移终态有证据，跳过 DDL，在已核对的 `fenced` 状态只更新尚未到位的 App；如果现场已开门且四 App 已到位，只复验。未知 DDL、其他拥有者、旧 App 复活、镜像改变或部分更新后意外开门，一律阻断。维护续跑仅在原获准窗口内；窗口已过，不能改写不可变 Release 或假用旧审批，由环境负责人另获授权开启人工处置窗口。
+- **人工处置与关闭**：迁移前若确证未做 DDL，可经授权以原基线恢复四 App 并复核门闩；若 DDL 已发出或结果未知，保持闭门，先查实际结构及执行结果，必要时前向修复。旧镜像只有在已验证兼容实际 schema、协议及运行依赖时才能人工恢复。MySQL PaaS 时间点恢复是另行授权的事件处置，不自动 downgrade、恢复数据库、重放任务或额外备份。Job/ARM、在途或未知记录、schema、四 App、门闩 `open` 及端到端健康均对账完毕后，获准管理员可将检查点设为 `closed`（保留版本、Release ID、SHA 及 run/attempt，去掉清单哈希，不记成功）。下一次从 Azure 重新读取基线，仅允许更高的合规候选；不回填 GitHub，不重置水位。
+
+## E. 身份、结果和启用前条件
+
+| 边界 | 契约 |
+| --- | --- |
+| GitHub → Azure | 审批后 OIDC 短期凭据，不配 Azure client secret。ACR 用现有专用 Registry 的 `AcrPush`，若现有 ACR 为共享且支持 ABAC，则仅对两个目标仓库授予 Repository Writer；若不能限界则不启用。不授予 ACR Tasks 管理、镜像删除、订阅/资源组 Contributor。ARM 只对四个明确 App 给必要读取、revision/replica 读回和定向更新、获准停/启，对 web 检查点加单资源 tag 权限，对现有迁移 Job 仅给必要读取、启动及执行结果读取。不给直接查 Secrets、改 Job、角色/身份授权、MySQL 管理或 Sandbox 数据面权限。 |
+| 工作负载的间接权限 | ACA Job 的 `start` 支持覆盖执行模板；App 的更新也可替换执行代码。**不授予 `listSecrets` 不等于不能间接接触现有 Secrets/运行时身份**。故只有固定可信工作流可换取身份，容器模板/digest 和候选有明确审阅及 allowlist；Job 只允许访问迁移账号和 pull 身份，数据库凭据仍在 Azure，不传给 Actions。不能满足上述信任假设时不启用，不以 GitHub mask 或流程手册补偿权限缺口。 |
+| 公开结果 | Release 说明回答“这个版本有什么”；Actions 结果回答“这个版本是否已部署”。以 GitHub 原生状态展示排队、等待审批或拒绝；运行后按白名单发布 Tag、SHA、run 链接、逻辑环境/组件名、镜像 digest（不带 ACR 地址）、公开安全的 revision suffix、schema 迁移/跳过状态、就绪/探测状态和失败/未知步骤。失败、待对账与 `verified` 不混用。Azure 中的完整 revision/应用 ID、Job execution、内部地址、配置差异和日志只在已有受限证据中查阅，用 run/attempt 关联；公开摘要、annotations、artifact、Release 和 Issue 不带这些值。工具 stdout/stderr 先隔离再投影允许字段，错误码明确但不回显原文。 |
+
+**开发与真实启用分开。** r12 批准后，Dev 可先实现数据库门禁及其并发验证，再接入现有 Job/四 App 发布和恢复，最后对齐模板、说明和聚焦回归；不需要真实凭据。真实启用前需另获授权完成 §C.6 与 §D 的一次性准备、实测审批/rerun、OIDC、四 App RBAC、ACR/Job/日志范围、runner 连通性、窗口和探针。初始验证预算延续现有 Job 上限 600 秒、等待 Job 终态及可关联结果最多 12 分钟、单 App 动作等待最多 8 分钟；排空、停启、DDL、日志及最终核验须纳入本次批准窗口；滚动冷启动和长任务的适用预算由 Dev/Test 测量校验，不在窗口不足时开始写入。未运行真实 Azure 或数据库验证。独立技术验证、人类业务接受、实际启用和部署须分别留证。
+
+## F. 验证映射与批准记录
+
+| AC | 开发侧先验证（合成/隔离） | Test 的实际证据（获准环境） |
+| --- | --- | --- |
+| AC-07a | 测正式 Release、预发布、草稿、仅推 Tag、main 合并、编辑、移 Tag、非 main、CI 不通过；等待时推进 main 不改 SHA。 | 以发布事件和 Actions 记录确认只有合格正式 Release 进入门禁，候选 Tag/SHA 始终一致。 |
+| AC-08a | 在 pending、reject、approve 三路径断言 OIDC/ACR/迁移/部署调用边界；模拟绕过和未批准 rerun。 | 经批准的人类操作对照 Environment 记录及 Azure/ACR 审计；待批和拒绝均无发布动作。 |
+| AC-10b | 用 [发布测试](../../tests/test_aca_release.py)验证第四目标缺失/重复/sidecar 拒绝、任一 App 更新失败或旧 revision、错误 digest、后台无就绪副本均不成功；模拟 web 缩零到冷启动及超时。 | 从同一 Release 逐一核对四 App digest、revision、探针和独立伸缩设置；观察 web 空闲至零后首次访问，验证后台不依赖 web 流量常驻。 |
+| AC-03a | 用隔离 MySQL 多连接注入“领任务与关门同时发生”、活动记录提交后进程中断、微信/保活未知、关门后新副本、仍有旧副本、窗口耗尽；验证有迁移的完整顺序、同 head 但缺表/列/规则阻断、部分 DDL 未推进 head 阻断，以及无迁移零停写/停启/DDL。 | 核对获准窗口与通知安排，针对隔离 schema 查证门闩、活动记录、所有旧写入者停止、源/目标结构和 Job 终态；竞态、未知和部分 DDL 用隔离或模拟环境，不破坏共享库。 |
+| AC-10a | 比对摘要、候选和实际值；注入首页非 200、健康 JSON 不符、旧版本代理响应及新 revision 未完全就绪。 | 专项 Web smoke：正常首页和 `/api/health`、维护期新业务请求返回可识别的 503 或 web 暂不可达、开门后新版本恢复；核对 Release 摘要及四 App Azure 读回。用合成请求确认维护拒绝无副作用，不操作用户 Sandbox；另按工作流执行适用 Web 回归。 |
+| AC-11a | 模拟并发/乱序、旧 v1 tag/清单、v2 长度上限、保活部分切换、关门/DDL/开门回包丢失、窗口过期、已迁移续跑及 `closed` 重读基线；验证不降水位、不重复 DDL/业务、不把未知当成功。 | 核对真实审批/串行、v1 到 v2 准备证据、按原清单的有效续跑及失败对账；危险故障隔离注入，不用历史报告替代。 |
+| AC-09 | 验证非可信工作流/不同 repo、事件或 Environment 的 subject 不匹配；向工具错误和输出注入假凭据/内部地址测试脱敏。 | 核验实际信任与资源 RBAC、公开日志/产物及负向权限，不捕获或传播真实 token。 |
+| AC-12 | 比对 PATCH/Job 白名单，验证目标错误阻断、keepalive 开/关均原样保留、不触发额外网络/Secret/资源创建或 Sandbox 生命周期；复核 Bicep 无 sidecar/exec、对应启动与权限前置。 | 对照四 App 配置与 Azure 审计，仅批准范围内的变更；条件保活正常开启、显式关闭仍具备维护健康、普通发布不覆盖该设置。真实派发效果及费用另获环境授权。 |
+
+- **r12 已批准取舍**：用现有 MySQL 中的两张窄协调表证明排空，以 Azure 停机读回作第二道门禁；无需改业务队列、无需额外 Azure 资源或重跑首发。四 App 都读回才算成功，仍只产两套镜像。首个环境须单独准备并验证新协议；不满足现有 Job、拓扑或可证实的封流条件时，不启用真实发布。
+- **r12 批准记录**：本次对话用户（未提供姓名）于 **2026-12-11 10:57 +08:00** 回复“批准设计，接下来我们配置起来！”，批准范围为刚交付的 r12 A–F、对应已确认的 r16 八条 AC。该决定不是独立技术验证、业务接受或指定环境的执行批准；不把配置意向当作创建资源、改 Azure/OIDC 权限、停启、DDL 或部署的授权。
+- **Dev 交接**：沿用 §A 工作目录、分支及既有未提交内容。从 [r16 需求](../requirements/req-aca-cloud-deployment.md)、本设计 §C–F 和[现有开发记录](../development/dev-aca-cloud-deployment.md)承接，实现四 App 目标及探针、迁移/恢复门禁、配套模板/说明及聚焦测试，再交 Test 独立验证。现有工作树仍是三 App 发布实现，不将 r11 的说明当作 r12 启用指引。真实配置可先盘点；不在受信工作流定稿、固定 SHA 和四 App 基线等条件满足前启用触发、更换联合凭据或写 v2 检查点。
+- **配置盘点**：2026-12-11 只读查询组织仓库 GitHub Environments，`aca-test` 单项返回 404，列表查询成功并返回 0 个环境；尚无可复用的 `aca-test`。管理员可先创建环境、设独立审批/禁止自批及绕过、限制发布 Tag；本轮未修改仓库环境，也未查询或变更 Azure。
+- **批准同步**：已用获准的 `gh` 路径追加 [#1 r12 批准与 Dev 交接评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7608202237)（ID `7608202237`），并用 MCP 读回。未修改 Issue 正文、状态或标签。
+- **r12 静态自查与同步**：文档差异检查、当前章节本机链接目标、八条 AC 编号、12 个分项配置核对通过；按现有字段上限构造的 v2 `verified` 样例长 237 字符，最终仍须对实现编码做测试。已通过获准的 `gh` 路径追加 [#1 r12 设计待批准评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7608151556)（ID `7608151556`），并用 MCP 读回。未修改 Issue 正文、状态或标签。
+- **原批准记录（r9）**：审批人为本次对话用户（未提供姓名），2026-12-09 17:07 +08:00，对当时的 r9 A–F 给出“同意！可以进入实现阶段了吧？”，见 [r9 批准记录](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7546034086)。该批准不覆盖 r10 的基线及漂移取舍。
+- **r10 补充验证**：AC-11a 验证初始化/人工关闭后均可从 Azure 读取基线，`verified` 的现场不符、版本水位回退、缺失/在途检查点、读回后变更及错误续跑均拒绝。AC-10a/10b 验证三应用活动 revision、digest、路由、健康及首页/API，不以单一入口代替三应用。AC-03a 验证现场就绪也不能替代 schema 检查，先前 DDL 未确认仍阻断。AC-09/12 验证九字段配置即可运行、非关键合法变动不阻断、目标/关键拓扑或 Job 边界变化阻断；检查公开清单投影和 PATCH/Job 无旁路写入。AC-07a/08a 保留事件与审批回归，在待批和拒绝路径断言不读取 Azure 基线。Dev 可用合成数据完成；Test 独立复测，真实配置和 Web smoke 只在另获授权后针对实际运行验证。
+- **r10 原批准与交付（历史）**：用户于 2026-12-09 23:09 +08:00 同意简化方向，23:12 请求修订，23:16 明确要求按修改确认后的设计实施，见 [#1 开发就绪](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7555811372)及 [Dev 交付](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7555954374)。该版本使用单个 JSON，验证不算分项配置或四 App 证据。
+- **r11 补充验证**：Dev 用合成值测试 11 项各自映射、两步一致、完整配置可进入旧目标校验，缺项/空值/格式错、只配旧 JSON、不同环境的 ID/subject/目标均在相应边界拒绝；向失败路径注入假值验证不输出原值（AC-08a、AC-09、AC-12）。检查工作流配置只注入固定测试发布步骤，普通 push/Release 路由和并发不变，没有生产或任意目标入口；聚焦回归保持原迁移/复验/续跑和三应用读回（AC-07a、AC-03a、AC-10a、AC-10b、AC-11a）。独立 Test 核验合成缺失/错配及审批门禁，获准启用时查真实 Environment 作用域与 OIDC，按原方案做三应用/Web smoke；仅在另行评估共用 ACR 时检验有效仓库权限、网络和保留边界，不向生产写入作本次验收。
+- **r11 批准与交接（历史）**：用户于 2026-12-10 20:31 +08:00 批准 r11。Dev 已在本机按其 11 项测试环境配置契约更新受信工作流、发布脚本、聚焦测试和 README，见[开发记录](../development/dev-aca-cloud-deployment.md)。发布脚本仍为三 App，迁移检查尚无保活表结构及在途门禁；其验证不作为 r12 证据。r12 仍不启用生产。
+- 公开能力依据：[Release 事件](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release)、[不可变 Release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)、[Environment 审批](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)、[可复用工作流的 OIDC](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)、[并发组](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)、[ACA Jobs](https://learn.microsoft.com/en-us/azure/container-apps/jobs)、[ACA Revisions](https://learn.microsoft.com/en-us/azure/container-apps/revisions)、[ACR 角色](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-rbac-built-in-roles-directory-reference)。
+
+---
+
+## 历史设计：r8 及以前（不用于已有环境增量发布）
 
 > 修订 r8，2026-12-01；任务 `aca-cloud-deployment`。用户明确批准先首次部署当前完整测试网站，后续再实现升级维护协议与 Actions；秘密使用 ACA Secrets，云端写入由用户执行。
 > 状态：人类已批准 r3 方案，授权开发就绪检查后本地实现。后续代码、独立测试、读者验证、业务接受和环境执行均未因本批准而通过。
@@ -323,6 +473,8 @@ SIGTERM 只是维护之外的最后保护，不是发布方故意在长任务中
 
 ## 4. GitHub 自动发布（方向草案，待逐节完善）
 
+> 历史记录。正式 Release 的增量发布以本文件 A–F 节为准，不采用本节的触发、权限或升级流程。
+
 ### 4.1 触发与双审批
 
 ```text
@@ -362,6 +514,8 @@ PR -> 无云端发布身份的 CI -> PR 审批 -> 合并受保护 main
 对应 AC-09 至 AC-11。
 
 ## 5. 恢复、风险及待决策
+
+> 历史记录。本期增量发布的恢复、校验及启用约束见 D–F 节。
 
 ### 5.1 应用恢复不等于数据库恢复
 
