@@ -195,17 +195,19 @@ def candidate():
     return result, plan
 
 
-def approval(run, attempt, environment_id, *, maintenance):
+def approval(run, attempt, environment_id, *, maintenance, environment=ENVIRONMENT):
     if not NUMBER.fullmatch(environment_id):
         raise ReleaseError("environment_not_configured")
-    destination = github(f"/environments/{ENVIRONMENT}")
+    if environment not in {ENVIRONMENT, "aca-test-bootstrap"}:
+        raise ReleaseError("invalid_approval_environment")
+    destination = github(f"/environments/{environment}")
     reviewers = [rule for rule in destination["protection_rules"] if rule["type"] == "required_reviewers"]
     if (str(destination["id"]) != environment_id or len(reviewers) != 1
             or destination.get("can_admins_bypass") is not False
             or reviewers[0]["prevent_self_review"] is not True or not reviewers[0]["reviewers"]
             or destination["deployment_branch_policy"] != {"protected_branches": False, "custom_branch_policies": True}):
         raise ReleaseError("environment_protection_missing")
-    policies = github(f"/environments/{ENVIRONMENT}/deployment-branch-policies?per_page=100")
+    policies = github(f"/environments/{environment}/deployment-branch-policies?per_page=100")
     if policies["total_count"] != 1 or [(p["type"], p["name"]) for p in policies["branch_policies"]] != [("tag", "v*")]:
         raise ReleaseError("environment_tag_policy_missing")
     if any(reviewer["type"] != "User" for reviewer in reviewers[0]["reviewers"]):

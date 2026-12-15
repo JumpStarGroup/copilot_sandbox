@@ -191,7 +191,7 @@ def executable(args, *, stdin=None, env=None, timeout=90):
     return result.stdout
 
 
-def login(target, expected_sha):
+def login(target, expected_sha, *, workflow=WORKFLOW, environment=ENVIRONMENT):
     url = urlsplit(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"])
     if (url.scheme != "https" or not url.hostname or not url.hostname.endswith(".actions.githubusercontent.com")
             or url.username or url.password or url.port is not None or url.fragment):
@@ -201,12 +201,12 @@ def login(target, expected_sha):
     token = json.loads(exchange(endpoint, token=os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"])[2])["value"]
     claims = json.loads(base64.urlsafe_b64decode(token.split(".")[1] + "==="))
     subject = claims["sub"]
-    binding = f":environment:{ENVIRONMENT}:event_name:release:job_workflow_ref:{claims['job_workflow_ref']}"
+    binding = f":environment:{environment}:event_name:release:job_workflow_ref:{claims['job_workflow_ref']}"
     repo_scope = r"repo:(?:JumpStarGroup/copilot_sandbox|JumpStarGroup@[0-9]+/copilot_sandbox@[0-9]+)"
     run, attempt = run_identity()
     if (not SHA.fullmatch(expected_sha) or claims["job_workflow_sha"] != expected_sha
-            or claims["job_workflow_ref"].casefold() != f"{WORKFLOW}@{expected_sha}".casefold()
-            or claims["repository"].casefold() != REPO.casefold() or claims["environment"] != ENVIRONMENT
+            or claims["job_workflow_ref"].casefold() != f"{workflow}@{expected_sha}".casefold()
+            or claims["repository"].casefold() != REPO.casefold() or claims["environment"] != environment
             or claims["event_name"] != "release" or claims["aud"] != audience
             or claims["iss"] != "https://token.actions.githubusercontent.com"
             or claims["run_id"] != run or claims["run_attempt"] != attempt or claims["ref"] != os.environ["GITHUB_REF"]
@@ -516,9 +516,12 @@ class Azure:
         if not isinstance(message, str) or not message.startswith("ACA_RELEASE "):
             raise ReleaseError("migration_evidence_invalid")
         result = json.loads(message.removeprefix("ACA_RELEASE "))
-        if (set(result) != {"action", "correlation", "source", "target", "result", "gate"}
+        fields = {"action", "correlation", "source", "target", "result"}
+        if action != "preflight":
+            fields.add("gate")
+        if (set(result) != fields
                 or result["action"] != action or result["correlation"] != correlation
-                or result["gate"] not in {"open", "draining", "fenced"}
+                or action != "preflight" and result["gate"] not in {"open", "draining", "fenced"}
                 or not all(HEAD.fullmatch(result[field]) for field in ("source", "target"))):
             raise ReleaseError("migration_evidence_invalid")
         return result
@@ -545,7 +548,7 @@ def checked_digest(image):
 
 
 def archive_context(candidate_dir, sha, target):
-    roots = ["backend", "migrations", "alembic.ini", "requirements.txt", "frontend"]
+    roots = ["backend", "migrations", "alembic.ini", "requirements.txt", "frontend", "infra/aca-release-gate.sql"]
     args = ["git", "-C", candidate_dir]
     if executable(args + ["rev-parse", "HEAD"]).decode().strip() != sha:
         raise ReleaseError("checkout_commit_mismatch")
@@ -614,11 +617,11 @@ def manifest_name(attempt):
     return f"aca-release-images-{attempt}"
 
 
-def download_manifest(checkpoint, *, expected_digest, expected_id=None):
-    listings = github(f"/actions/runs/{checkpoint.run}/artifacts?name={manifest_name(checkpoint.manifest_attempt)}")
+def download_document(run, name, filename, *, expected_digest, expected_id=None):
+    listings = github(f"/actions/runs/{run}/artifacts?name={name}")
     records = listings["artifacts"]
     if (len(records) != 1 or records[0]["expired"] is not False or not NUMBER.fullmatch(str(records[0]["id"]))
-            or records[0]["name"] != manifest_name(checkpoint.manifest_attempt)):
+            or records[0]["name"] != name):
         raise ReleaseError("image_manifest_missing")
     artifact = records[0]
     if expected_digest != artifact.get("digest") or (expected_id is not None and str(artifact["id"]) != expected_id):
@@ -633,9 +636,16 @@ def download_manifest(checkpoint, *, expected_digest, expected_id=None):
     if "sha256:" + hashlib.sha256(blob).hexdigest() != expected_digest:
         raise ReleaseError("image_manifest_archive_mismatch")
     with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-        if archive.namelist() != ["aca-release-images.json"] or archive.infolist()[0].file_size > 4096:
+        if archive.namelist() != [filename] or archive.infolist()[0].file_size > 8192:
             raise ReleaseError("invalid_image_manifest")
-        document = json.loads(archive.read("aca-release-images.json"))
+        return json.loads(archive.read(filename))
+
+
+def download_manifest(checkpoint, *, expected_digest, expected_id=None):
+    document = download_document(
+        checkpoint.run, manifest_name(checkpoint.manifest_attempt), "aca-release-images.json",
+        expected_digest=expected_digest, expected_id=expected_id,
+    )
     if (document.get("protocol") != 2 or document["candidate"] != asdict(checkpoint.selected)
             or (document["run"], document["attempt"]) != (checkpoint.run, checkpoint.manifest_attempt)
             or set(document["digests"]) != {"web", "backend"}
