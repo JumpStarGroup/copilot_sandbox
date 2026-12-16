@@ -78,6 +78,24 @@ def test_trusted_workflow_maps_all_split_values_only_to_both_release_steps():
     assert "ACA_RELEASE_TARGET:" not in workflow
 
 
+def test_bootstrap_caller_passes_all_environment_secret_names_without_fallback_values(release_modules):
+    release, _ = release_modules
+    workflows = ROOT / ".github" / "workflows"
+    caller = (workflows / "aca-release-bootstrap.yml.example").read_text(encoding="utf-8")
+    trusted = (workflows / "aca-bootstrap-trusted.yml").read_text(encoding="utf-8")
+    names = set(release.RELEASE_CONFIG_KEYS.values()) - {"ACA_RELEASE_GITHUB_ENVIRONMENT_ID"}
+    names.add("ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID")
+
+    caller_secrets = caller.partition("    secrets:\n")[2].partition("    permissions:\n")[0]
+    assert set(caller_secrets.splitlines()) == {f"      {name}: ''" for name in names}
+    declarations = trusted.partition("    secrets:\n")[2].partition("\n\n")[0].splitlines()
+    assert set(zip(declarations[::2], declarations[1::2], strict=True)) == {
+        (f"      {name}:", "        required: true") for name in names
+    }
+    for name in names:
+        assert trusted.count(f"{name}: ${{{{ secrets.{name} }}}}") == 3
+
+
 @pytest.mark.parametrize("scenario, error", (
     ("formal", None), ("prerelease", "not_a_formal_release"), ("edited", "not_a_formal_release"),
     ("draft", "not_a_formal_release"), ("push", "not_a_formal_release"), ("moved", "tag_commit_mismatch"),
