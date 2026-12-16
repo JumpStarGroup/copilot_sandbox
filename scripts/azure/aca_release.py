@@ -25,6 +25,7 @@ from release_gate import (
 
 ARM = "https://management.azure.com"
 LOGS = "https://api.loganalytics.azure.com"
+LOGS_AUDIENCE = "https://api.loganalytics.io"
 APP_API = "2025-01-01"
 APPS = ("api", "worker", "keepalive", "web")
 BACKGROUND = {"worker", "keepalive"}
@@ -503,7 +504,7 @@ class Azure:
                  f"| where JobName == '{job}' and ContainerName == 'migration' "
                  f"and ContainerGroupName startswith '{name}-' "
                  "| where Log startswith 'ACA_RELEASE ' | project Message=Log | take 2")
-        body = json.loads(exchange(LOGS + "/v1" + self.env + "/query", token=self.token(LOGS),
+        body = json.loads(exchange(LOGS + "/v1" + self.env + "/query", token=self.token(LOGS_AUDIENCE),
                                    method="POST", payload={"query": query})[2])
         if "error" in body or len(body["tables"]) != 1:
             raise ReleaseError("migration_evidence_unknown")

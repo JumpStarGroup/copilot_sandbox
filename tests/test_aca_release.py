@@ -1204,6 +1204,28 @@ def test_bootstrap_stops_old_processes_before_database_work_and_never_replays_un
             assert "bootstrap" not in events and "upgrade" not in events
 
 
+def test_job_result_uses_supported_log_analytics_audience_with_azure_endpoint(release_modules, monkeypatch):
+    aca, _ = release_modules
+    az = aca.Azure.__new__(aca.Azure)
+    az.job = "/jobs/migration"
+    az.env = "/subscriptions/test/environment"
+    result = {"action": "preflight", "correlation": "42-1-preflight",
+              "source": "0004_pat_credential", "target": "0009_keepalive_rules",
+              "result": "legacy_snapshot_unfenced"}
+    audiences = []
+    az.token = lambda audience: audiences.append(audience) or "test-token"
+
+    def exchange(url, **kwargs):
+        assert url == "https://api.loganalytics.azure.com/v1/subscriptions/test/environment/query"
+        assert kwargs["token"] == "test-token"
+        assert "JobName == 'migration'" in kwargs["payload"]["query"]
+        return 200, {}, json.dumps({"tables": [{"rows": [["ACA_RELEASE " + json.dumps(result)]]}]}).encode()
+
+    monkeypatch.setattr(aca, "exchange", exchange)
+    assert az.job_result("execution", result["correlation"], "preflight") == result
+    assert audiences == ["https://api.loganalytics.io"]
+
+
 def test_bootstrap_writes_real_first_release_watermark_and_preserves_unrelated_tags(
         bootstrap_module, release_target):
     bootstrap = bootstrap_module
