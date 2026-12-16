@@ -721,3 +721,79 @@
 - `git push origin agents/aca-actions-existing-env` 退出 0；以 `git ls-remote --heads` 读回远端该分支为 `32ddc5cc28ceee4c7fb4b5e1c1b7d2be0aeed352`。本次仅推送分支，未创建 PR、合并、发布 Release、修改 GitHub/Azure 配置或部署。远端提示默认分支存在 2 个 moderate Dependabot 告警，本轮未调查或修改。
 - 顺序是：先通过受保护 PR 合入受信工作流取得实际合入 SHA `B`，管理员再完成两个 Environment、审批、bootstrap OIDC/权限及配置，并经后续 PR 使用 `B` 启用唯一 caller；候选 `C` 的 main CI 通过后，由用户发布正式 `v0.1.0`。当前并非已经可发布状态；真实 MySQL bootstrap 和发布身份日志权限仍待验证，审批/停站/实际发布另留证。
 - 本次分支推送及配置顺序已同步并用 MCP 读回 [#1 评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7756662820)。
+
+#### 2026-12-16：用户配置两个 Environment，准备 OIDC
+
+- 用户报告 `aca-test` 和 `aca-test-bootstrap` 已配置；只读 GitHub API 确认两个环境均存在，均有具名审批、防自批、防管理员绕过和唯一 `Tag: v*` 策略。只列配置键名：前者有 `ACA_RELEASE_GITHUB_ENVIRONMENT_ID` Variable、0 个 Environment Secrets；后者 0 个 Variable、0 个 Environment Secrets。未读取 Secret 值，运行所需配置仍未完成。
+- 更正此前 OIDC 查询：先前的 404 来自错误路径 `/actions/permissions/oidc/customization/sub`，不能据此判断仓库设置。现在用正确的只读路径 `/actions/oidc/customization/sub` 得到 `use_default=true`、`use_immutable_subject=true`，实际返回的仓库前缀为 `repo:JumpStarGroup@130483036/copilot_sandbox@1469515858`。尚未更改模板；不假装首次工作流实际运行过或其 token 已验证。
+- `main` 只读核对仍为 `4c1fee292330ebb2766610264563e8d05c07e167`。下一步由管理员建立独立 bootstrap Entra 应用及两条精确环境联合凭据，再按本任务设计配置仓库级 OIDC subject 模板及两个环境的参数。修改仓库模板影响同仓库其他使用 OIDC 的工作流，须在操作前确认影响；切勿泄露 token、连接串或 client secret。仅进行指导和只读检查，未修改 GitHub/Azure 配置、授权角色、发布或部署。
+- OIDC 查询更正及配置现状已同步并通过 MCP 读回 [#1 评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7757252216)。
+
+#### 2026-12-16：核对 bootstrap 联合凭据
+
+- 用户报告两条凭据已创建。当前 Azure CLI 登录目录中可读到唯一的 `github-aca-test-bootstrap` 应用注册；`az ad app federated-credential list --id <应用对象 ID>` 两次成功读回，均只有 `aca-test-prepare`，其 issuer、单一 audience 和 `aca-test` subject 全部精确匹配；未读回 `aca-test-bootstrap` 对应凭据。先在同一目录、同一应用注册中复核第二条已保存，不因用户报告或另一个应用中的条目认定两条已绑定。
+- GitHub 当前仍为默认 OIDC 模板、启用不可变 subject。固定 `main` SHA 上只有两个 ACA 可复用工作流使用 OIDC，没有正式 Release 调用入口。两条凭据读回匹配后，由管理员配置仓库模板（保留不可变 subject），再配置两个 Environment 参数和 Azure 最小权限；真实 token 和发布未验证。未改动 GitHub/Azure 设置或发布。当前 MCP 未提供 Issue 评论写工具，本轮新增核对结果尚未同步 #1。
+
+#### 2026-12-16：OIDC 读回通过，准备两个 Environment 参数及 Azure 角色
+
+- 只读 `gh api` 确认仓库 `use_default=false`，保留 `use_immutable_subject=true`，claims 顺序为 `repo`、`context`、`event_name`、`job_workflow_ref`。`az ad app federated-credential list` 在同一个专用应用注册中读回两条精确匹配的 issuer、audience、subject。此结果只证明配置匹配，不证明真实 Actions token 已签发或可交换。
+- `aca-test` 的 Environment Variable `ACA_RELEASE_GITHUB_ENVIRONMENT_ID` 已核对为 `30362233492`；`aca-test-bootstrap` 缺此 Variable，应填 `30940656199`。两处分别有 0 个 Secrets，应按 [README 首次发布配置](../../README.md#aca-existing-release) 配齐 12 个：各自复制精确联合凭据 subject，其余 11 项相同。`ACA_RELEASE_KEEPALIVE_ID` 填与 worker 同一资源组的预定 `ca-sandbox-keepalive` ARM ID，不手工创建 App。两处 `ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID` 填先行建立的独立 UAMI 的完整 ARM ID，不填 client 或 principal ID。
+- 测试资源组只读清点确认新 App 和专用 keepalive UAMI 尚不存在；先由管理员创建 `id-sandbox-keepalive` 用户分配托管身份。发布身份是 `github-aca-test-bootstrap` 的企业应用服务主体，不是该 UAMI。在目标订阅和资源组范围内，查询未发现发布服务主体的已有可见角色分配。实际角色及继承范围仍须在发布前审查。
+
+**Bootstrap 最小权限配置清单（管理员操作，尚未授权或实测）**
+
+在测试资源组的 **Access control (IAM) → Add custom role** 从空白定义角色，`AssignableScopes` 指向 `rg-sandbox-sea`；该字段仅表示可分配范围，不是赋权。随后在下表的实际资源 **IAM → Add role assignment** 上向发布服务主体分配对应角色；不要把所有角色一次性分配在资源组。用 Azure provider 操作目录核对了表中的动作名称。
+
+| 实际赋权作用域 | 自定义角色的 Actions（无通配符） |
+| --- | --- |
+| `ca-sandbox-api`、`ca-sandbox-worker`、`ca-sandbox-web` 各自；keepalive 创建后也在其自身资源上分配 | `Microsoft.App/containerApps/read`、`Microsoft.App/containerApps/write`、`Microsoft.App/containerApps/start/action`、`Microsoft.App/containerApps/stop/action`、`Microsoft.App/containerApps/revisions/read` |
+| 仅 `ca-sandbox-web` | `Microsoft.Resources/tags/read`、`Microsoft.Resources/tags/write`，供发布检查点读回和 Merge |
+| 仅 `job-sandbox-first-migration` | `Microsoft.App/jobs/read`、`Microsoft.App/jobs/start/action`、`Microsoft.App/jobs/executions/read`；不使用带 `listSecrets` 的 Jobs Operator/Contributor |
+| 仅 `cae-sandbox-sea` | `Microsoft.App/managedEnvironments/read`、`Microsoft.App/managedEnvironments/join/action` |
+| 仅 `id-sandbox-keepalive` | `Microsoft.ManagedIdentity/userAssignedIdentities/read`、`Microsoft.ManagedIdentity/userAssignedIdentities/assign/action`；不分配宽泛的内置 Managed Identity Operator |
+| 仅 `acrsandbox286c0155` | `Microsoft.ContainerRegistry/registries/read`、`Microsoft.ContainerRegistry/registries/pull/read`、`Microsoft.ContainerRegistry/registries/push/write`；另给 **keepalive UAMI**（非发布主体）同 ACR 上的内置 `AcrPull` |
+| `rg-sandbox-sea`，仅查询异步结果 | `Microsoft.App/locations/containerAppOperationStatuses/read`、`Microsoft.App/locations/containerAppOperationResults/read`、`Microsoft.App/locations/containerAppsJobOperationStatuses/read`、`Microsoft.App/locations/containerAppsJobOperationResults/read`；工作流实际收到的 ARM 轮询路径和授权仍须实测 |
+| `rg-sandbox-sea`，首次外壳创建/停止完成前的临时角色，须由环境负责人确认范围 | `Microsoft.App/containerApps/read`、`Microsoft.App/containerApps/write`、`Microsoft.App/containerApps/stop/action`、`Microsoft.App/containerApps/revisions/read`；当外壳创建并停止后，在第二次审批前先补齐 keepalive 单资源角色、等传播并撤销这个资源组级临时角色。它覆盖组内全部 Container Apps，不能宣称只限将来的 App ID。 |
+
+ACR 读回为 `LegacyRegistryPermissions`、管理员账号关闭；当前含 `sandbox-backend`、`sandbox-web` 和 `mysql-bootstrap`。上述 push 能力在 Registry 范围生效，不是仅两个仓库的 ABAC；仅在管理员认定该 Registry 为专用测试并接受实际影响面时分配。不为本次上线直接切换 ACR 模式，避免旧 App/迁移 Job 拉取权限失效。若要求强制仅两库可写，先单独审阅并验证 ACR ABAC 和现有拉取身份迁移。
+
+**日志最小权限**：ACA 诊断设置只读确认流向 `log-sandbox-sea`；目前该工作区为 **Use resource or workspace permissions**。当前工作流用 resource-context 查询；按 [Microsoft Learn 的 resource-context 要求](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/granular-rbac-log-analytics#im-accessing-my-logs-via-resource-context-can-my-condition-be-enforced)，须先由管理员评估既有日志使用者影响，再在工作区 **Properties → Access control mode** 改为 **Require workspace permissions**，否则不能宣称表/行条件生效。建自定义角色，`Actions` 仅 `Microsoft.OperationalInsights/workspaces/query/read`，`DataActions` 仅 `Microsoft.OperationalInsights/workspaces/tables/data/read`，只在该工作区分配给发布主体，同时填写下列条件（版本 `2.0`）：
+
+```text
+(
+  !(ActionMatches{'Microsoft.OperationalInsights/workspaces/tables/data/read'})
+  OR (
+    @Resource[Microsoft.OperationalInsights/workspaces/tables:name] StringEquals 'ContainerAppConsoleLogs'
+    AND @Resource[Microsoft.OperationalInsights/workspaces/tables/record:EnvironmentName<$key_case_sensitive$>] StringEquals 'ambitiousglacier-78f02840'
+    AND @Resource[Microsoft.OperationalInsights/workspaces/tables/record:JobName<$key_case_sensitive$>] StringEquals 'job-sandbox-first-migration'
+    AND @Resource[Microsoft.OperationalInsights/workspaces/tables/record:ContainerName<$key_case_sensitive$>] StringEquals 'migration'
+  )
+)
+```
+
+使用当前用户身份聚合近 7 天目标 Job 日志，确认 2 条记录的 `_ResourceId` 匹配目标 Environment 且 `EnvironmentName` 为上面的日志内部标识；用 Azure 资源名称 `cae-sandbox-sea` 作列值会匹配 0 条。未输出日志正文或 token。分配后须用发布身份验证目标历史记录可查询、非目标表和行不可读；KQL 自行过滤不能代替 RBAC。不给 Contributor、Owner、角色授权、`listSecrets`、MySQL 管理或 Sandbox 数据面权限；App 更新/Job start 仍是需要信任固定受信 workflow 的敏感权限。
+
+本轮只读配置核验和本机记录，未创建托管身份、未配置 GitHub Secrets、未变更工作区或分配 Azure 角色；未启用 caller、启动迁移、停站或部署。Issue #1 阶段增量仍待具备合规评论写能力后同步。
+
+#### 2026-12-16：按用户授权填写 GitHub Environment Secrets
+
+- 用户于 11:41 +08:00 授权在 `aca-test`、`aca-test-bootstrap` 下创建所需 Secrets；不包括仓库级设置、Azure 授权、启用 caller 或部署。写入前读回：两个 Environment ID Variable 都已正确配置，OIDC 模板和两条联合凭据仍匹配；`aca-test` 无 Secret，`aca-test-bootstrap` 已有 `ACA_RELEASE_MIGRATION_JOB_ID`，保留其值，不覆盖。只读 Azure 清点确认独立 `id-sandbox-keepalive` 已存在，目标 App 尚未创建。
+- 从授权 Azure 资源和 Entra 应用取配置标识，使用精确匹配的联合凭据主题，在对应 Environment 逐项创建缺失的 Secret，再读回键名和数量；不读取本机 `.env`、真实 Secrets、token 或数据库凭据。登录/迁移/权限仍须另行验证。
+- 执行结果：首次 Entra 服务主体单项读取遇到连接中断，尚未写入；确认两个环境键名未变后，使用 Entra 服务主体列表核对与应用/目标 tenant 匹配。随后 `gh secret set --app actions --env <environment>` 通过标准输入写入，退出 0：`aca-test` 新增 12 项，`aca-test-bootstrap` 新增 11 项、保留先前的 `ACA_RELEASE_MIGRATION_JOB_ID`。以 `gh secret list --env <environment>` 按预期白名单读回，两处分别齐备 12/12。GitHub 不提供 Secret 值读回，未宣称核验已有值。未创建仓库级 Secret，未修改 Variable 或 Azure IAM，未触发部署；Issue #1 增量同步仍待评论写能力。
+
+#### 2026-12-16：按用户授权配置 Azure 最小权限
+
+- 用户于 11:55 +08:00 授权直接配置并核验 Azure 最小权限。只读预检显示当前操作者可在目标资源组建立角色定义和分配；发布主体与 keepalive UAMI 均无可见角色分配；主分支未启用 Release caller。仅实施可隔离的角色；先尝试在预定 keepalive App 的单资源 ID 分配，若 Azure 不支持，不自行扩大为资源组级 App 写权限。暂不授予覆盖整个 ACR 的推送权限，不切换 ACR 模式，不更改工作区访问模式；在工作区模式确认前，仅授予 ACA Environment `join/action`，不授予其 `read`。
+- 使用 Azure ARM Role Definitions/Role Assignments REST API `2022-04-01` 创建后按相同资源作用域逐项读回。首次连接中断；另用 `az role assignment list` 对账，确认三 App 角色及 web tag 角色已持久化，复核后续建而未重复赋权。最终独立 Azure CLI 读回（退出 0）：8 个自定义角色定义均限定目标资源组可分配范围，未含通配符、`listSecrets`、角色写入或 Registry 推送；发布主体 10/10、keepalive UAMI 1/1 作用域与预计一致，无额外可见分配。
+- 发布主体结果：三 App 的单资源操作角色、web tags、单个迁移 Job 启动/执行读回、ACA Environment join、keepalive UAMI read/assign、ACR 元数据只读、资源组内仅 ACA 异步状态读取、目标工作区条件化迁移日志。keepalive UAMI 仅获目标 ACR 的 `AcrPull`。Azure 已读回日志行/表条件（版本 `2.0`）；未改变访问模式或用真实发布身份验证条件执行。
+- **尚未达到发布就绪**：预定 keepalive App 的单资源角色分配实际返回 HTTP 404 `ResourceNotFound`，不能预授；未自动扩大到资源组，需批准仅为首次创建/停下外壳的临时 App 权限。ACR 仍为 `LegacyRegistryPermissions`，发布主体的 Registry 级 `AcrPush` 需确认接受覆盖同 Registry 的 `mysql-bootstrap`。日志工作区仍为 `Use resource or workspace permissions`，切换为 `Require workspace permissions` 须确认既有读者影响，之后才验证发布身份目标访问和非目标阻断。三个运行中的 App 均读回 `Running/Succeeded`，未启动 Job、创建 App、启用 caller 或部署。Issue #1 增量同步仍待评论写能力。
+
+#### 2026-12-16：用户批准并完成三项 Azure 权限调整
+
+- 用户于 13:20 +08:00 明确批准：资源组临时 keepalive App 创建权限、整个测试 ACR 的发布推送范围、Log Analytics 工作区访问模式切换。变更前再次核对正式 caller 未启用；工作区继承权限含 33 项既有分配，未删除或变更其他主体的角色。
+- 资源组临时角色现为 `JumpStar Sandbox Bootstrap Temporary App Creator`，仅 `Microsoft.App/containerApps/read`、`write`、`stop/action`、`revisions/read`；不含 `start/action`。初次准备时误将既有 App Operator（含 start）分配到组级，随后先建立并读回上述窄角色，再撤销该组级 App Operator，只在本任务本轮创建的身份/资源分配上调整。现有三 App 的单资源 App Operator 保留。
+- Registry 自定义角色 `JumpStar Sandbox Bootstrap Registry Metadata` 更新为精确 `registries/read`、`pull/read`、`push/write`，范围是 `acrsandbox286c0155` 整个 Registry；保留 `LegacyRegistryPermissions` 和管理员账号关闭。该授权可影响 `mysql-bootstrap` 仓库，按用户明确批准执行；未切换 ACR ABAC。
+- `log-sandbox-sea.features.enableLogAccessUsingOnlyResourcePermissions` 从 `true` 切换到 `false`（Require workspace permissions）。读回 `PerGB2018`、30 天保留、位置和 ingestion/query network access 均不变。发布主体工作区角色仍只含 `query/read` 与条件化 `tables/data/read`，条件限定 `ContainerAppConsoleLogs`、真实环境列值 `ambitiousglacier-78f02840`、迁移 Job 及 `migration` 容器；其余 32 项既有授权没有改动。模式变更对只依靠资源级日志读取的既有用户可能影响，尚未逐人实测访问。
+- 最终 Azure CLI 读回确认发布主体的 11 项角色分配（10 项资源/工作区及异步读取范围，加 1 项限定资源组临时创建权限）与精确作用域一致；临时组级角色不含 start。keepalive UAMI 仅有目标 Registry 的 `AcrPull`。条件和角色定义读回通过。实际 Actions OIDC 令牌下的 RBAC、生效传播、迁移日志允许/拒绝查询仍未实测。
+- 未创建 keepalive App、未启动 Job、未停站、未运行发布。三 App 仍为 `Running/Succeeded`；迁移 Job 列表只有此前的历史执行。临时组级权限须在 Actions 创建并停止 keepalive 外壳后、第二次审批前，先给已存在 App 配置单资源 App Operator 并撤销该组级临时角色；完成首次发布后按批准设计撤销 bootstrap 专属信任和不再需要的扩权。发布流程未启用，Issue #1 增量同步仍未完成。
+- 已按获准 Issue #1 跟踪范围追加权限配置阶段评论并经 MCP 读回：[评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7760376141)。
