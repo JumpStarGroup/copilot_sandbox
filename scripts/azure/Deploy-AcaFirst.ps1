@@ -72,7 +72,7 @@ function Write-Az {
 
 function Get-SourceFiles {
     param([switch]$Ordinal)
-    $relative = @('requirements.txt', 'alembic.ini', '.dockerignore', 'backend\Dockerfile',
+    $relative = @('requirements.txt', 'alembic.ini', '.dockerignore', 'infra\aca-release-gate.sql', 'backend\Dockerfile',
         'frontend\Dockerfile.aca', 'frontend\nginx.aca.conf.template',
         'frontend\package.json', 'frontend\package-lock.json', 'frontend\index.html')
     $relative += @(Get-ChildItem -LiteralPath (Join-Path $root 'frontend') -File |

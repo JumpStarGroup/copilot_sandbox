@@ -131,17 +131,18 @@ def test_candidate_requires_current_formal_release_and_ci_on_fixed_main_commit(r
     ("approved", "approve 42/1", 5, "2", False),
     ("approved", "approve 42/2", 5, "2", True),
 ))
+@pytest.mark.parametrize("environment", ("aca-test", "aca-test-bootstrap"))
 def test_approval_is_independent_and_reused_approval_cannot_unlock_rerun(release_modules, monkeypatch,
-                                                                     status, comment, reviewer, attempt, ok):
+                                                                     status, comment, reviewer, attempt, ok, environment):
     _, gate = release_modules
     api = {
-        "/environments/aca-test": {
+        f"/environments/{environment}": {
             "id": 30, "deployment_branch_policy": {"custom_branch_policies": True, "protected_branches": False},
             "can_admins_bypass": False,
             "protection_rules": [{"type": "required_reviewers", "prevent_self_review": True,
                                   "reviewers": [{"type": "User", "reviewer": {"id": uid}} for uid in (1, 5)]}],
         },
-        "/environments/aca-test/deployment-branch-policies?per_page=100": {
+        f"/environments/{environment}/deployment-branch-policies?per_page=100": {
             "total_count": 1, "branch_policies": [{"type": "tag", "name": "v*"}],
         },
         f"/actions/runs/42/attempts/{attempt}": {"id": 42, "run_attempt": int(attempt),
@@ -151,10 +152,10 @@ def test_approval_is_independent_and_reused_approval_cannot_unlock_rerun(release
     }
     monkeypatch.setattr(gate, "github", api.__getitem__)
     if ok:
-        gate.approval("42", attempt, "30", maintenance=False)
+        gate.approval("42", attempt, "30", maintenance=False, environment=environment)
     else:
         with pytest.raises(gate.ReleaseError, match="independent_approval_not_proven"):
-            gate.approval("42", attempt, "30", maintenance=False)
+            gate.approval("42", attempt, "30", maintenance=False, environment=environment)
 
 
 @pytest.mark.parametrize("scenario", ("rejected", "notes_edited"))
@@ -757,6 +758,545 @@ def test_update_patches_only_revision_template_and_preserves_existing_settings(r
         "containers": [{"name": "api", "image": "next", "env": [{"name": "X", "secretRef": "x"}]}],
         "scale": {"minReplicas": 1}, "revisionSuffix": "r42-a1",
     }}}})]
+
+
+@pytest.mark.parametrize(("scenario", "error"), (
+    ("idle", None),
+    ("busy", "legacy_work_busy"),
+    ("partial_gate", "legacy_gate_already_present"),
+    ("later_column", "legacy_schema_structure_mismatch"),
+    ("later_view", "legacy_later_schema_present"),
+    ("missing_index", "legacy_schema_structure_mismatch"),
+    ("wrong_revision", "unrecognized_schema"),
+))
+def test_legacy_preflight_is_read_only_and_never_claims_old_writers_are_drained(tmp_path, monkeypatch, scenario, error):
+    url = f"sqlite:///{tmp_path / 'legacy.db'}"
+    config = Config(str(ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / "migrations"))
+    monkeypatch.setenv("DATABASE_URL", url)
+    command.upgrade(config, "0004_pat_credential")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as connection:
+            if scenario == "busy":
+                connection.execute(text(
+                    "INSERT INTO users (id, github_id, login, session_version, copilot_auth_status, created_at, updated_at) "
+                    "VALUES (1, 42, 'test-user', 1, 'not_connected', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                ))
+                connection.execute(text(
+                    "INSERT INTO sandbox_requests (id, user_id, sandbox_type, purpose, status, created_at, updated_at) "
+                    "VALUES (1, 1, 'copilot', 'preflight', 'approved', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                ))
+                connection.execute(text(
+                    "INSERT INTO sandbox_resources (id, request_id, owner_user_id, environment_name, "
+                    "provisioning_status, lifecycle_status, readiness_status, operation_type, attempt_count, "
+                    "created_at, updated_at) VALUES ('resource', 1, 1, 'test', 'completed', 'running', "
+                    "'ready', 'stop', 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                ))
+            elif scenario == "partial_gate":
+                connection.execute(text("CREATE TABLE aca_release_gate (id INTEGER PRIMARY KEY)"))
+            elif scenario == "later_column":
+                connection.execute(text("ALTER TABLE sandbox_resources ADD COLUMN pat_updated_at DATETIME"))
+            elif scenario == "later_view":
+                connection.execute(text("CREATE VIEW wechat_instances AS SELECT 1 AS id"))
+            elif scenario == "missing_index":
+                connection.execute(text("DROP INDEX ix_sandbox_resources_claim"))
+            elif scenario == "wrong_revision":
+                connection.execute(text("UPDATE alembic_version SET version_num = 'unknown'"))
+
+        @event.listens_for(engine, "before_cursor_execute")
+        def prevent_target_writes(_conn, _cursor, statement, _parameters, _context, _executemany):
+            assert statement.lstrip().upper().startswith(("SELECT", "PRAGMA", "WITH"))
+
+        with engine.connect() as connection:
+            if error:
+                with pytest.raises(cloud_release.ReleaseMigrationError, match=error):
+                    cloud_release.migrate(connection, config, "preflight", "", "42:" + "a" * 40)
+            else:
+                result = cloud_release.migrate(connection, config, "preflight", "", "42:" + "a" * 40)
+                assert result == {"source": "0004_pat_credential", "target": "0009_keepalive_rules",
+                                  "result": "legacy_snapshot_unfenced"}
+    finally:
+        engine.dispose()
+
+
+def test_legacy_preflight_job_reports_correlated_unfenced_result(tmp_path, monkeypatch, capsys):
+    url = f"sqlite:///{tmp_path / 'legacy-cli.db'}"
+    config = Config(str(ROOT / "alembic.ini"))
+    config.set_main_option("script_location", str(ROOT / "migrations"))
+    monkeypatch.setenv("DATABASE_URL", url)
+    monkeypatch.setenv("MYSQL_HOST", "mysql.example")
+    command.upgrade(config, "0004_pat_credential")
+    monkeypatch.setattr(cloud_release, "database_url", lambda user: url)
+    monkeypatch.setattr("sys.argv", ["cloud_release", "preflight", "42-1-preflight", "a" * 40])
+
+    cloud_release.main()
+
+    line = capsys.readouterr().out.strip()
+    assert line.startswith("ACA_RELEASE ")
+    assert json.loads(line.removeprefix("ACA_RELEASE ")) == {
+        "correlation": "42-1-preflight", "action": "preflight", "source": "0004_pat_credential",
+        "target": "0009_keepalive_rules", "result": "legacy_snapshot_unfenced",
+    }
+
+
+@pytest.fixture
+def bootstrap_module(release_modules):
+    import aca_bootstrap
+    return aca_bootstrap
+
+
+@pytest.fixture
+def bootstrap_target(bootstrap_module, release_target, monkeypatch):
+    bootstrap = bootstrap_module
+    aca = bootstrap.release
+    target, records, _, writes, _ = release_target
+    scope = target["apps"]["worker"].split("/providers/")[0]
+    identity = scope + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/keepalive"
+    records.pop(target["apps"]["keepalive"])
+    records.pop(target["apps"]["keepalive"] + "/revisions")
+    for name in bootstrap.OLD_APPS:
+        record = records[target["apps"][name]]
+        record["location"] = "test-region"
+        record["identity"] = {"type": "UserAssigned", "userAssignedIdentities": {
+            scope + f"/providers/Microsoft.ManagedIdentity/userAssignedIdentities/{name}": {},
+        }}
+        if name != "worker":
+            record["properties"]["configuration"]["ingress"]["targetPort"] = 8080 if name == "web" else 5000
+        container = aca.single(record["properties"]["template"])
+        container["env"] = [{"name": "DATABASE_URL", "secretRef": "existing-database"},
+                            {"name": "PRESERVE_SETTING", "value": "original"}]
+        if name != "web":
+            container["env"].extend({"name": setting, "value": "original-" + setting}
+                                    for setting in bootstrap.AZURE_SETTINGS)
+        if name == "worker":
+            container.pop("probes")
+    records[identity] = {"id": identity, "properties": {
+        "tenantId": target["tenant"], "clientId": target["tenant"], "principalId": target["tenant"],
+    }}
+    original_arm = aca.Azure.arm
+
+    def arm(self, path, version=aca.APP_API, *, method="GET", payload=None):
+        if method == "GET":
+            return original_arm(self, path, version)
+        writes.append((path, method, json.loads(json.dumps(payload))))
+        if method == "PUT":
+            records[path] = json.loads(json.dumps(payload)) | {"id": path}
+            records[path]["properties"].update(provisioningState="Succeeded", runningStatus="Running")
+            records[path + "/revisions"] = {"value": [{"properties": {"replicas": 1}}]}
+        elif method == "POST" and path.endswith("/stop"):
+            app = path.removesuffix("/stop")
+            records[app]["properties"]["runningStatus"] = "Stopped"
+            for revision in records[app + "/revisions"]["value"]:
+                revision["properties"]["replicas"] = 0
+        elif method == "PATCH":
+            records[path]["properties"]["template"] = payload["properties"]["template"]
+        else:
+            pytest.fail(f"Unexpected bootstrap ARM operation: {method}")
+        return {}
+
+    monkeypatch.setattr(bootstrap.BootstrapAzure, "arm", arm)
+    monkeypatch.setattr(bootstrap.BootstrapAzure, "optional_app", lambda self, name: records.get(self.apps[name]))
+    az = bootstrap.BootstrapAzure(target, identity, "aca-test")
+    return az, records, writes
+
+
+@pytest.mark.parametrize("scenario", (
+    "valid", "missing_secret", "replica", "environment", "tag", "scale", "identity", "secret_value",
+))
+def test_bootstrap_shell_has_no_business_credentials_or_ingress_and_requires_confirmed_stop(
+        bootstrap_module, bootstrap_target, scenario):
+    bootstrap = bootstrap_module
+    az, records, writes = bootstrap_target
+    image = bootstrap.release.image_ref(az.registry_host, "keepalive", "sha256:" + "d" * 64)
+    az.create_shell(image, "42")
+    creation = next(payload for _, method, payload in writes if method == "PUT")
+    assert creation["properties"]["configuration"]["secrets"] == []
+    assert creation["properties"]["configuration"]["ingress"] is None
+    assert bootstrap.release.single(creation["properties"]["template"])["env"] == []
+    assert any(path.endswith("/stop") for path, _, _ in writes)
+    record = records[az.apps["keepalive"]]
+    props = record["properties"]
+    props["configuration"]["secrets"] = [{"name": "app-database-url"}]
+    if scenario == "missing_secret":
+        props["configuration"]["secrets"] = []
+    elif scenario == "replica":
+        records[az.apps["keepalive"] + "/revisions"]["value"][0]["properties"]["replicas"] = 1
+    elif scenario == "environment":
+        bootstrap.release.single(props["template"])["env"] = [{"name": "DATABASE_URL", "secretRef": "app-database-url"}]
+    elif scenario == "tag":
+        record["tags"]["bootstrap-run"] = "43"
+    elif scenario == "scale":
+        props["template"]["scale"]["maxReplicas"] = 2
+    elif scenario == "identity":
+        record["identity"]["userAssignedIdentities"] = {}
+    elif scenario == "secret_value":
+        props["configuration"]["secrets"][0]["value"] = "must-not-be-read"
+    if scenario == "valid":
+        az.assert_shell(image, require_secret=True)
+        with pytest.raises(bootstrap.ReleaseError, match="keepalive_already_exists"):
+            az.create_shell(image, "42")
+    else:
+        with pytest.raises(bootstrap.ReleaseError, match="keepalive_shell_or_secret_not_ready|unexpected_secret_value"):
+            az.assert_shell(image, require_secret=True)
+
+
+@pytest.mark.parametrize("name", ("api", "worker", "keepalive", "web"))
+def test_bootstrap_configuration_preserves_secrets_identity_network_and_other_application_settings(
+        bootstrap_module, bootstrap_target, name):
+    bootstrap = bootstrap_module
+    aca = bootstrap.release
+    az, records, writes = bootstrap_target
+    image = aca.image_ref(az.registry_host, name, "sha256:" + "d" * 64)
+    if name == "keepalive":
+        az.create_shell(image, "42")
+        records[az.apps[name]]["properties"]["configuration"]["secrets"] = [{"name": "app-database-url"}]
+    original = json.loads(json.dumps(records[az.apps[name]]))
+    az.configure(name, image, "r42-a1", az.target["tenant"])
+    path, method, patch = writes[-1]
+    assert path == az.apps[name] and method == "PATCH"
+    assert set(patch) == {"properties"} and set(patch["properties"]) == {"template"}
+    assert records[path]["identity"] == original["identity"]
+    assert records[path]["properties"]["configuration"] == original["properties"]["configuration"]
+    props = az.app(name)
+    container = aca.single(props["template"])
+    assert container["image"] == image
+    env = {item["name"]: item for item in container["env"]}
+    if name == "keepalive":
+        assert env["DATABASE_URL"] == {"name": "DATABASE_URL", "secretRef": "app-database-url"}
+        assert env["AZURE_MANAGED_IDENTITY_CLIENT_ID"]["value"] == az.target["tenant"]
+        assert container["command"] == ["python", "-m", "backend.keepalive"]
+        assert "PRESERVE_SETTING" not in env
+        assert all(env[setting]["value"] == "original-" + setting for setting in bootstrap.AZURE_SETTINGS)
+    else:
+        assert env["PRESERVE_SETTING"]["value"] == "original"
+        assert env["DATABASE_URL"]["secretRef"] == "existing-database"
+    if name != "web":
+        assert env["ACA_RELEASE_GATE_REQUIRED"]["value"] == "true"
+        assert env["CONDITIONAL_KEEPALIVE_ENABLED"]["value"] == "false"
+        assert env["DATABASE_TLS_REQUIRED"]["value"] == "true"
+
+
+@pytest.mark.parametrize("phase", ("prepare", "seal", "complete"))
+def test_bootstrap_has_no_azure_access_before_independent_approval(
+        bootstrap_module, release_target, monkeypatch, phase):
+    bootstrap = bootstrap_module
+    target, *_ = release_target
+    configure_release_environment(monkeypatch, target)
+    from release_gate import cutover
+
+    selected = bootstrap.release.Candidate("v0.1.0", "a" * 40, "21")
+    plan = cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
+    monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan))
+    monkeypatch.setenv("APPROVAL_CANDIDATE_SHA", selected.sha)
+    monkeypatch.setenv("APPROVAL_NOTES_HASH", plan.notes_hash)
+    monkeypatch.setattr("sys.argv", ["aca_bootstrap", phase])
+
+    def rejected(*args, **kwargs):
+        raise bootstrap.ReleaseError("independent_approval_not_proven")
+
+    monkeypatch.setattr(bootstrap, "approval", rejected)
+    monkeypatch.setattr(bootstrap, "BootstrapAzure", lambda *args: pytest.fail("Azure before approval"))
+    with pytest.raises(SystemExit, match="independent_approval_not_proven"):
+        bootstrap.main()
+
+
+def test_bootstrap_second_stage_rechecks_first_approval_for_current_attempt(
+        bootstrap_module, release_target, monkeypatch):
+    bootstrap = bootstrap_module
+    target, *_ = release_target
+    configure_release_environment(monkeypatch, target)
+    from release_gate import cutover
+
+    selected = bootstrap.release.Candidate("v0.1.0", "a" * 40, "21")
+    plan = cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
+    monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan))
+    monkeypatch.setenv("APPROVAL_CANDIDATE_SHA", selected.sha)
+    monkeypatch.setenv("APPROVAL_NOTES_HASH", plan.notes_hash)
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    monkeypatch.setattr("sys.argv", ["aca_bootstrap", "complete"])
+    monkeypatch.setattr(bootstrap.release, "github", lambda path: {"id": 31})
+    environments = []
+
+    def approval(run, attempt, environment_id, **kwargs):
+        assert (run, attempt) == ("42", "2")
+        environments.append(kwargs.get("environment", "aca-test"))
+        if environment_id == "31":
+            raise bootstrap.ReleaseError("independent_approval_not_proven")
+
+    monkeypatch.setattr(bootstrap, "approval", approval)
+    monkeypatch.setattr(bootstrap, "BootstrapAzure", lambda *args: pytest.fail("Azure before both approvals"))
+    with pytest.raises(SystemExit, match="independent_approval_not_proven"):
+        bootstrap.main()
+    assert environments == ["aca-test-bootstrap", "aca-test"]
+
+
+@pytest.mark.parametrize("changed", ("candidate", "target", "notes", "run", "fingerprints", "base"))
+def test_bootstrap_manifest_rejects_candidate_target_notes_or_baseline_drift(
+        bootstrap_module, bootstrap_target, monkeypatch, changed):
+    bootstrap = bootstrap_module
+    az, *_ = bootstrap_target
+    selected = bootstrap.release.Candidate("v0.1.0", "a" * 40, "21")
+    checkpoint = bootstrap.release.Checkpoint("images", selected, "42", "1", "1",
+                                             manifest_digest="sha256:" + "d" * 64)
+    monkeypatch.setenv("APPROVAL_NOTES_HASH", "e" * 64)
+    document = {
+        "protocol": 1, "candidate": asdict(selected), "run": "42", "attempt": "1",
+        "digests": {"backend": "sha256:" + "b" * 64, "web": "sha256:" + "c" * 64},
+        "base": dict.fromkeys(bootstrap.OLD_APPS, "sha256:" + "a" * 64),
+        "fingerprints": dict.fromkeys(bootstrap.OLD_APPS, "b" * 64),
+        "target": bootstrap.target_fingerprint(az.target, az.identity), "notes": "e" * 64,
+    }
+    if changed == "candidate":
+        document["candidate"]["sha"] = "f" * 40
+    elif changed == "fingerprints":
+        document["fingerprints"]["api"] = "unknown"
+    elif changed == "base":
+        document["base"].pop("worker")
+    else:
+        document[changed] = "changed"
+    monkeypatch.setattr(bootstrap.release, "download_document", lambda *args, **kwargs: document)
+    with pytest.raises(bootstrap.ReleaseError, match="bootstrap_manifest_mismatch"):
+        bootstrap.read_manifest(az, checkpoint)
+
+
+@pytest.mark.parametrize(("environment", "other_workflow", "ok"), (
+    ("aca-test", False, True), ("aca-test-bootstrap", False, True),
+    ("aca-test", True, False), ("other-environment", False, False),
+))
+def test_bootstrap_oidc_binds_both_environments_to_its_own_fixed_workflow(
+        bootstrap_module, monkeypatch, environment, other_workflow, ok):
+    bootstrap = bootstrap_module
+    aca = bootstrap.release
+    sha = "a" * 40
+    ref = f"{aca.WORKFLOW if other_workflow else bootstrap.WORKFLOW}@{sha}"
+    subject = f"repo:{bootstrap.REPO}:environment:{environment}:event_name:release:job_workflow_ref:{ref}"
+    claims = {"sub": subject, "iss": "https://token.actions.githubusercontent.com",
+              "aud": "api://AzureADTokenExchange", "event_name": "release", "run_id": "42", "run_attempt": "1",
+              "ref": "refs/tags/v0.1.0", "job_workflow_sha": sha, "job_workflow_ref": ref,
+              "repository": bootstrap.REPO, "environment": environment}
+    token = "test." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".test"
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", "https://pipelines.actions.githubusercontent.com/test")
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "test-only")
+    monkeypatch.setenv("GITHUB_REF", "refs/tags/v0.1.0")
+    monkeypatch.setattr(aca, "exchange", lambda *args, **kwargs: (200, {}, json.dumps({"value": token}).encode()))
+    commands = []
+    monkeypatch.setattr(aca, "executable", commands.append)
+    expected_environment = environment if ok else "aca-test"
+    target = {"oidc_subject": subject, "client": "client", "tenant": "tenant"}
+    if ok:
+        aca.login(target, sha, workflow=bootstrap.WORKFLOW, environment=expected_environment)
+        assert len(commands) == 1
+    else:
+        with pytest.raises(bootstrap.ReleaseError, match="oidc_claim_mismatch"):
+            aca.login(target, sha, workflow=bootstrap.WORKFLOW, environment=expected_environment)
+        assert not commands
+
+
+@pytest.mark.parametrize("scenario", ("success", "busy", "unknown_migration", "unknown_stop"))
+def test_bootstrap_stops_old_processes_before_database_work_and_never_replays_unknown_results(
+        bootstrap_module, monkeypatch, scenario):
+    bootstrap = bootstrap_module
+    aca = bootstrap.release
+    from release_gate import cutover
+
+    selected = aca.Candidate("v0.1.0", "a" * 40, "21")
+    checkpoint = aca.Checkpoint("images", selected, "42", "1", "1", manifest_digest="sha256:" + "d" * 64)
+    document = {"digests": {"backend": "sha256:" + "b" * 64, "web": "sha256:" + "c" * 64}}
+    events = []
+    monkeypatch.setattr(bootstrap, "check_original_apps", lambda *args: events.append("baseline"))
+
+    class FakeAzure:
+        registry_host = "test.azurecr.io"
+
+        def __init__(self):
+            self.running = dict.fromkeys(aca.APPS, True)
+            self.running["keepalive"] = False
+            self.checkpoint = checkpoint
+            self.deployed = {}
+
+        def assert_shell(self, *args, **kwargs):
+            events.append("shell")
+
+        def keepalive_identity(self):
+            return "client"
+
+        def job_template(self):
+            pass
+
+        def assert_job_idle(self):
+            pass
+
+        def record_bootstrap(self, previous, current):
+            assert previous == self.checkpoint
+            self.checkpoint = current
+            return current
+
+        def stop_legacy(self, name):
+            events.append("stop-" + name)
+            if scenario == "unknown_stop" and name == "api":
+                raise bootstrap.ReleaseError("api_stop_outcome_unknown")
+            self.running[name] = False
+
+        def stopped_legacy(self, name):
+            return not self.running[name]
+
+        def migration(self, image, action, correlation, sha, source=""):
+            events.append(action)
+            if action in ("preflight", "bootstrap", "upgrade"):
+                assert not any(self.running.values())
+            if scenario == "busy" and action == "preflight":
+                raise bootstrap.ReleaseError("migration_job_failed")
+            if scenario == "unknown_migration" and action == "upgrade":
+                raise bootstrap.ReleaseError("migration_outcome_unknown")
+            result = {"action": action, "correlation": correlation, "source": bootstrap.SOURCE,
+                      "target": bootstrap.TARGET, "result": {
+                          "preflight": "legacy_snapshot_unfenced", "bootstrap": "bootstrap_fenced",
+                          "upgrade": "migrated", "reopen": "opened",
+                      }[action]}
+            if action != "preflight":
+                result["gate"] = "open" if action == "reopen" else "fenced"
+            if action == "reopen":
+                result["source"] = bootstrap.TARGET
+            return result
+
+        def configure(self, name, image, suffix, client):
+            events.append("configure-" + name)
+            self.deployed[name] = image
+
+        def app_state(self, name):
+            return "Running" if self.running[name] else "Stopped"
+
+        def lifecycle(self, name, action):
+            assert action == "start"
+            self.running[name] = True
+
+        def ready(self, name, image, **kwargs):
+            assert self.running[name]
+            return self.deployed[name], "app--r42-a1"
+
+        def assert_keepalive_config(self):
+            pass
+
+        def probes(self):
+            events.append("probes")
+
+        def finish_checkpoints(self, previous, current):
+            assert previous == self.checkpoint and current.selected == selected
+            assert current.digests == (document["digests"]["backend"], document["digests"]["web"])
+            events.append("verified")
+
+    az = FakeAzure()
+    plan = cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
+    if scenario == "success":
+        bootstrap.complete(az, checkpoint, document, plan, "1")
+        assert events.index("stop-worker") < events.index("preflight") < events.index("bootstrap")
+        assert events.index("bootstrap") < events.index("upgrade") < events.index("configure-api")
+        assert events.index("configure-web") < events.index("reopen") < events.index("verified")
+    else:
+        with pytest.raises(bootstrap.ReleaseError):
+            bootstrap.complete(az, checkpoint, document, plan, "1")
+        assert not any(event.startswith("configure-") for event in events)
+        assert "verified" not in events and "reopen" not in events
+        if scenario == "unknown_stop":
+            assert "preflight" not in events
+        if scenario == "busy":
+            assert "bootstrap" not in events and "upgrade" not in events
+
+
+def test_job_result_uses_supported_log_analytics_audience_with_azure_endpoint(release_modules, monkeypatch):
+    aca, _ = release_modules
+    az = aca.Azure.__new__(aca.Azure)
+    az.job = "/jobs/migration"
+    az.env = "/subscriptions/test/environment"
+    result = {"action": "preflight", "correlation": "42-1-preflight",
+              "source": "0004_pat_credential", "target": "0009_keepalive_rules",
+              "result": "legacy_snapshot_unfenced"}
+    audiences = []
+    az.token = lambda audience: audiences.append(audience) or "test-token"
+
+    def exchange(url, **kwargs):
+        assert url == "https://api.loganalytics.azure.com/v1/subscriptions/test/environment/query"
+        assert kwargs["token"] == "test-token"
+        assert "JobName == 'migration'" in kwargs["payload"]["query"]
+        return 200, {}, json.dumps({"tables": [{"rows": [["ACA_RELEASE " + json.dumps(result)]]}]}).encode()
+
+    monkeypatch.setattr(aca, "exchange", exchange)
+    assert az.job_result("execution", result["correlation"], "preflight") == result
+    assert audiences == ["https://api.loganalytics.io"]
+
+
+def test_bootstrap_writes_real_first_release_watermark_and_preserves_unrelated_tags(
+        bootstrap_module, release_target):
+    bootstrap = bootstrap_module
+    aca = bootstrap.release
+    target, _, tags, _, _ = release_target
+    scope = target["apps"]["worker"].split("/providers/")[0]
+    az = bootstrap.BootstrapAzure(target, scope + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/keepalive",
+                                  "aca-test-bootstrap")
+    selected = aca.Candidate("v0.1.0", "a" * 40, "21")
+    previous = aca.Checkpoint("verify", selected, "42", "1", "1", manifest_digest="sha256:" + "d" * 64)
+    final = replace(previous, stage="verified", manifest_digest=None,
+                    digests=("sha256:" + "b" * 64, "sha256:" + "c" * 64))
+    tags[bootstrap.KEY] = previous.encode()
+    tags["existing-tag"] = "retain"
+    az.finish_checkpoints(previous, final)
+    closed = aca.Checkpoint.parse(tags[aca.KEY])
+    assert closed.stage == "closed" and closed.selected == selected and closed.run == "42"
+    assert aca.Checkpoint.parse(tags[bootstrap.KEY]) == final
+    assert tags["existing-tag"] == "retain"
+    with pytest.raises(bootstrap.ReleaseError, match="stale_release"):
+        closed.decision(aca.Candidate("v0.0.9", "b" * 40, "22"), "43", "1")
+
+
+def test_release_image_context_contains_the_bootstrap_gate_ddl(release_modules, tmp_path):
+    aca, _ = release_modules
+    sha = aca.executable(["git", "-C", str(ROOT), "rev-parse", "HEAD"]).decode().strip()
+    context = tmp_path / "context"
+    aca.archive_context(str(ROOT), sha, context)
+    assert (context / "infra" / "aca-release-gate.sql").read_bytes() == (
+        ROOT / "infra" / "aca-release-gate.sql").read_bytes()
+
+
+@pytest.mark.parametrize("scenario", ("ready", "locked", "busy", "partial", "fence_busy"))
+def test_bootstrap_gate_uses_mysql_lock_and_refuses_busy_or_partial_schema_before_ddl(monkeypatch, scenario):
+    calls = []
+
+    class Connection:
+        class Dialect:
+            name = "mysql"
+        dialect = Dialect()
+
+        def scalar(self, statement, params):
+            calls.append("lock")
+            return 0 if scenario == "locked" else 1
+
+        def commit(self):
+            pass
+
+        def execute(self, statement):
+            calls.append(str(statement).strip().split()[0])
+
+    def preflight(*args):
+        if scenario in ("busy", "partial"):
+            raise cloud_release.ReleaseMigrationError("legacy_work_busy" if scenario == "busy" else "legacy_gate_already_present")
+        return {"source": cloud_release.LEGACY_SOURCE, "target": cloud_release.LEGACY_TARGET}
+
+    def transition(_connection, _config, action, _expected, _owner):
+        calls.append(action)
+        return {"result": "busy" if scenario == "fence_busy" else "fenced"}
+
+    monkeypatch.setattr(cloud_release, "legacy_preflight", preflight)
+    monkeypatch.setattr(cloud_release, "migrate", transition)
+    if scenario == "ready":
+        result = cloud_release.bootstrap_gate(Connection(), None, "42:" + "a" * 40)
+        assert result["gate"] == "fenced" and result["result"] == "bootstrap_fenced"
+        assert calls == ["lock", "CREATE", "CREATE", "INSERT", "drain", "fence"]
+    else:
+        with pytest.raises(cloud_release.ReleaseMigrationError):
+            cloud_release.bootstrap_gate(Connection(), None, "42:" + "a" * 40)
+        if scenario in ("locked", "busy", "partial"):
+            assert calls == ["lock"]
 
 
 def test_published_manifest_binds_digests_to_exact_run_and_refuses_modified_archive(release_modules, monkeypatch):

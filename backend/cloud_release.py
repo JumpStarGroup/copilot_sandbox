@@ -26,6 +26,78 @@ class ReleaseMigrationError(RuntimeError):
     pass
 
 
+LEGACY_SOURCE = "0004_pat_credential"
+LEGACY_TARGET = "0009_keepalive_rules"
+LEGACY_TABLES = ("alembic_version", "users", "sandbox_requests", "sandbox_resources", "audit_events")
+
+
+def legacy_shape(connection: Connection) -> dict:
+    schema = inspect(connection)
+    result = {}
+    for table in LEGACY_TABLES:
+        columns = {}
+        for column in schema.get_columns(table):
+            generic = column["type"].as_generic()
+            columns[column["name"]] = (
+                type(generic).__name__, getattr(generic, "length", None), column["nullable"],
+            )
+        result[table] = (
+            columns,
+            tuple(schema.get_pk_constraint(table)["constrained_columns"]),
+            {tuple(item["column_names"]) for item in schema.get_unique_constraints(table)},
+            {(tuple(item["constrained_columns"]), item["referred_table"], tuple(item["referred_columns"]))
+             for item in schema.get_foreign_keys(table)},
+            {(item["name"], tuple(item["column_names"])) for item in schema.get_indexes(table)},
+        )
+    return result
+
+
+def legacy_preflight(connection: Connection, config: Config) -> dict[str, str]:
+    source, target = schema_path(connection, ScriptDirectory.from_config(config))
+    if (source, target) != (LEGACY_SOURCE, LEGACY_TARGET):
+        raise ReleaseMigrationError("legacy_schema_revision_mismatch")
+    inspector = inspect(connection)
+    tables = set(inspector.get_table_names())
+    views = set(inspector.get_view_names())
+    objects = tables | views
+    if objects & {"aca_release_gate", "aca_release_inflight"}:
+        raise ReleaseMigrationError("legacy_gate_already_present")
+    if views & {"wechat_instances", "wechat_bindings", "wechat_login_attempts", "sandbox_conditional_keepalives",
+                "sandbox_keepalive_attempts", "sandbox_keepalive_rules"}:
+        raise ReleaseMigrationError("legacy_later_schema_present")
+    if not set(LEGACY_TABLES) <= tables:
+        raise ReleaseMigrationError("legacy_schema_incomplete")
+    if connection.dialect.name == "mysql":
+        engines = dict(connection.execute(text(
+            "SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() "
+            "AND TABLE_NAME IN :tables"
+        ).bindparams(bindparam("tables", LEGACY_TABLES, expanding=True))).all())
+        if engines != dict.fromkeys(LEGACY_TABLES, "InnoDB"):
+            raise ReleaseMigrationError("legacy_schema_requires_innodb")
+
+    root = Path(__file__).resolve().parents[1]
+    reference = Config(str(root / "alembic.ini"))
+    reference.set_main_option("script_location", str(root / "migrations"))
+    reference_engine = create_engine("sqlite://", poolclass=NullPool)
+    try:
+        with reference_engine.connect() as reference_connection:
+            reference.attributes["connection"] = reference_connection
+            command.upgrade(reference, LEGACY_SOURCE)
+            expected = legacy_shape(reference_connection)
+    finally:
+        reference_engine.dispose()
+    actual = legacy_shape(connection)
+    for table in LEGACY_TABLES:
+        columns, primary, unique, foreign, indexes = actual[table]
+        exp_columns, exp_primary, exp_unique, exp_foreign, exp_indexes = expected[table]
+        if (columns != exp_columns or primary != exp_primary or not exp_unique <= unique
+                or not exp_foreign <= foreign or not exp_indexes <= indexes):
+            raise ReleaseMigrationError("legacy_schema_structure_mismatch")
+    if not idle(connection):
+        raise ReleaseMigrationError("legacy_work_busy")
+    return {"source": source, "target": target, "result": "legacy_snapshot_unfenced"}
+
+
 def schema_path(connection: Connection, scripts: ScriptDirectory) -> tuple[str, str]:
     heads = scripts.get_heads()
     current = MigrationContext.configure(connection).get_current_heads()
@@ -100,7 +172,32 @@ def idle(connection: Connection) -> bool:
     return True
 
 
+def bootstrap_gate(connection: Connection, config: Config, owner: str) -> dict[str, str]:
+    if connection.dialect.name != "mysql":
+        raise ReleaseMigrationError("bootstrap_requires_mysql")
+    if connection.scalar(text("SELECT GET_LOCK(:name, 0)"), {"name": "copilot-sandbox:sandbox:schema-release"}) != 1:
+        raise ReleaseMigrationError("schema_lock_unavailable")
+    connection.commit()
+    snapshot = legacy_preflight(connection, config)
+    statements = (Path(__file__).resolve().parents[1] / "infra" / "aca-release-gate.sql").read_text(
+        encoding="utf-8").split(";")
+    for statement in statements:
+        if statement.strip():
+            connection.execute(text(statement))
+    connection.commit()
+    migrate(connection, config, "drain", LEGACY_SOURCE, owner)
+    result = migrate(connection, config, "fence", LEGACY_SOURCE, owner)
+    if result["result"] != "fenced":
+        raise ReleaseMigrationError("bootstrap_fence_not_confirmed")
+    return {"source": snapshot["source"], "target": snapshot["target"],
+            "gate": "fenced", "result": "bootstrap_fenced"}
+
+
 def migrate(connection: Connection, config: Config, action: str, expected: str, owner: str) -> dict[str, str]:
+    if action in ("preflight", "bootstrap"):
+        if expected:
+            raise ReleaseMigrationError("legacy_preflight_expected_not_allowed")
+        return legacy_preflight(connection, config) if action == "preflight" else bootstrap_gate(connection, config, owner)
     scripts = ScriptDirectory.from_config(config)
     source, target = schema_path(connection, scripts)
     validate_tables(connection)
@@ -150,16 +247,17 @@ def migrate(connection: Connection, config: Config, action: str, expected: str, 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("inspect", "drain", "fence", "upgrade", "reopen"))
+    parser.add_argument("action", choices=("preflight", "bootstrap", "inspect", "drain", "fence", "upgrade", "reopen"))
     parser.add_argument("correlation")
     parser.add_argument("sha")
     parser.add_argument("expected", nargs="?", default="")
     args = parser.parse_args()
-    if (not re.fullmatch(r"[1-9][0-9]{0,19}-[1-9][0-9]{0,9}-(inspect|drain|fence[1-9][0-9]?|upgrade|reopen)", args.correlation)
+    if (not re.fullmatch(r"[1-9][0-9]{0,19}-[1-9][0-9]{0,9}-(preflight|bootstrap|inspect|drain|fence[1-9][0-9]?|upgrade|reopen)", args.correlation)
             or not re.fullmatch(r"[0-9a-f]{40}", args.sha)
             or args.correlation.split("-")[2].rstrip("0123456789") != args.action
-            or (args.action == "inspect" and args.expected)
-            or (args.action != "inspect" and not re.fullmatch(r"[a-zA-Z0-9_]{1,32}", args.expected))
+            or (args.action in ("preflight", "bootstrap", "inspect") and args.expected)
+            or (args.action not in ("preflight", "bootstrap", "inspect")
+                and not re.fullmatch(r"[a-zA-Z0-9_]{1,32}", args.expected))
             or not os.environ.get("MYSQL_HOST")):
         raise SystemExit("Invalid release migration target or arguments.")
     result = {"correlation": args.correlation, "action": args.action}
