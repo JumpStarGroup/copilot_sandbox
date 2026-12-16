@@ -280,7 +280,7 @@
 - 本轮只修改 README 和本开发记录，沿用同一 Issue/分支，不改需求、脚本、模板、应用或权限策略，不重新审批已批准事项，不访问云端、不读取个人配置或秘密、不提交/推送。
 - README 增加使用入口，将“部署准备”“首次部署”“只读检查”分为独立二级章节；首发使用唯一 ACA-1 至 ACA-5 标识、总览表和显式 ASCII 锚点。已建表用户直接从 ACA-3 开始，前置条件明确为 ACA-3（JSON/OAuth）和 ACA-4（Group 授权），之后才执行 ACA-5（部署）。
 - ACA-3 拆为配置副本与独立 OAuth 两个小节，列出完成标志；ACA-4 增加精确目标/身份的完成标志；ACA-5 明确前置条件，并保留本次两个失败编号。受限恢复移到五步流程之后并标为非必做，删除恢复分支重复的 Deploy 命令，避免绕过配置直接部署。运行时无 CLI 依赖与部署脚本需要 CLI 的区别已澄清。
-- 本地导航/内容核对通过：11 个唯一显式锚点、23 处片段链接均可解析，所有本机相对链接存在，围栏代码块闭合，ACA 主步骤恰好五个且顺序正确；创建/部署与只读章节分离，Deploy 命令只有一个权威位置，旧局部 `1.` 至 `5.` 标题已移除。对照真实脚本和示例 JSON 核对指令及配置职责，未执行文档中的命令。
+- 本地导航/内容核对通过：11 个唯一显式锚点、23 处片段链接均可解析，所有本机相对链接存在，围栏代码块闭合，AC建A 主步骤恰好五个且顺序正确；创/部署与只读章节分离，Deploy 命令只有一个权威位置，旧局部 `1.` 至 `5.` 标题已移除。对照真实脚本和示例 JSON 核对指令及配置职责，未执行文档中的命令。
 - 按读者问题复核“已建表从哪里继续、OAuth 填哪里、给哪个身份授权、何时运行 Deploy、失败是否必做恢复”的路径；这是本机内容自查，不冒称独立读者测试。`git diff --check` 通过。纯文档修改，不运行应用测试/构建，不安装 Markdown 工具，不改变先前云端验证结论。
 - 已通过 GitHub MCP 同步并读回核验：[dev-r16 README 部署导航纠正](https://github.com/DevOps-zhuang/copilot_sandbox/issues/1#issuecomment-7315340672)，ID `7315340672`。
 
@@ -797,3 +797,13 @@ ACR 读回为 `LegacyRegistryPermissions`、管理员账号关闭；当前含 `s
 - 最终 Azure CLI 读回确认发布主体的 11 项角色分配（10 项资源/工作区及异步读取范围，加 1 项限定资源组临时创建权限）与精确作用域一致；临时组级角色不含 start。keepalive UAMI 仅有目标 Registry 的 `AcrPull`。条件和角色定义读回通过。实际 Actions OIDC 令牌下的 RBAC、生效传播、迁移日志允许/拒绝查询仍未实测。
 - 未创建 keepalive App、未启动 Job、未停站、未运行发布。三 App 仍为 `Running/Succeeded`；迁移 Job 列表只有此前的历史执行。临时组级权限须在 Actions 创建并停止 keepalive 外壳后、第二次审批前，先给已存在 App 配置单资源 App Operator 并撤销该组级临时角色；完成首次发布后按批准设计撤销 bootstrap 专属信任和不再需要的扩权。发布流程未启用，Issue #1 增量同步仍未完成。
 - 已按获准 Issue #1 跟踪范围追加权限配置阶段评论并经 MCP 读回：[评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7760376141)。
+
+#### 2026-12-16：`v0.1.0` 第一次审批后配置注入失败
+
+- [运行 `49731310305` 的 attempt 1](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49731310305)：不可变 Tag `v0.1.0` 指向 `8e0f38ecca04e9a268cacf4a8c40e45815214d70`，固定调用 `4c1fee292330ebb2766610264563e8d05c07e167`。候选通过，prepare 退出 1，complete 跳过。环境 ID Variable 非空，但准备步骤的 12 个 Secret 全部是空字符串；两环境各 12 个配置键早于发布存在，仓库及可用组织级无同前缀 Secret。只记录键名和是否为空，未读取或打印值。
+- 根因：旧 caller 未传递 Secret；[GitHub 的可复用工作流契约](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows#using-inputs-and-secrets-in-a-reusable-workflow)要求即使被调用 job 声明 `environment`，caller 也必须传入对应名称，否则解析为空。错误发生在脚本取 Azure OIDC token、写检查点、构建镜像前，与 Azure IAM 无关。Azure 只读对账：三 App 为 `Running/Succeeded`，无 keepalive App、无两类发布检查点、无本次迁移执行；Actions 无发布构件。
+- 输入与实施清单（沿用[需求 r17](../requirements/req-aca-cloud-deployment.md)和[设计 r13](../design/design-aca-cloud-deployment.md)，AC-07a/08a/09/11a/13）：先在首次受信工作流声明必需 Secret 名单，再让首次 caller 模板按名传空字符串，只允许经批准的 Environment 提供值；保留 OIDC、两次审批、配置空值校验及原有检查点。用聚焦测试检查声明、caller 白名单与步骤所需键准确对应，再更新操作说明。普通发布当前不活动，切换前还需核验同一传递契约；本轮不改数据库、应用或日常发布逻辑。
+- `v0.1.0` 的调用入口及受信 SHA 已固定，重跑仍使用旧入口。保留失败记录和 Tag，不覆盖 Release、不改检查点。只读确认 `v0.1.1` 未占用；改用该候选及维护窗口需人类确认，实际切换新的受信 SHA、两条精确 OIDC 凭据及其配置、启用 caller 和正式发布仍分别授权。未修改 GitHub 或 Azure 发布配置。
+- 本地补丁已完成：[受信工作流](../../.github/workflows/aca-bootstrap-trusted.yml)声明 12 个必需名称，[首次模板](../../.github/workflows/aca-release-bootstrap.yml.example)逐名传空字符串，无 `secrets: inherit` 或仓库/组织 Secrets 值引用；现行 caller 和允许版本未动。[README](../../README.md#aca-existing-release)补充注入契约和不可变版本失败后的处置。新增一项[工作流契约回归](../../tests/test_aca_release.py)，核对 caller、被调用声明和实际三步骤使用的名单。
+- 开发验证：当前 Windows worktree，基线 `a76d911` 加本地变更，`.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short tests\test_aca_release.py`，退出 0，**131 通过**（6.80 秒；39 条 Alembic `path_separator` 弃用警告）；`git diff --check` 通过。未验证 GitHub 托管 runner 实际注入、真实 OIDC 交换、独立 Test 或部署结果。状态：本地修复待审，发布仍阻塞，未切换受信 SHA。
+- 已同步并读回 [#1 阻塞诊断评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7761357937)。

@@ -2,6 +2,31 @@ name: Trusted first ACA test deployment
 
 on:
   workflow_call:
+    secrets:
+      ACA_RELEASE_AZURE_CLIENT_ID:
+        required: true
+      ACA_RELEASE_AZURE_TENANT_ID:
+        required: true
+      ACA_RELEASE_OIDC_SUBJECT:
+        required: true
+      ACA_RELEASE_ACA_ENVIRONMENT_ID:
+        required: true
+      ACA_RELEASE_REGISTRY_ID:
+        required: true
+      ACA_RELEASE_MIGRATION_JOB_ID:
+        required: true
+      ACA_RELEASE_API_ID:
+        required: true
+      ACA_RELEASE_WORKER_ID:
+        required: true
+      ACA_RELEASE_KEEPALIVE_ID:
+        required: true
+      ACA_RELEASE_WEB_ID:
+        required: true
+      ACA_RELEASE_MYSQL_HOST:
+        required: true
+      ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID:
+        required: true
 
 permissions: {}
 
