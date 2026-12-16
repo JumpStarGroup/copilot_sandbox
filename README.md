@@ -305,18 +305,18 @@ schema 相同且新旧应用可短时共存时用 `Mode: rolling`，不关门、
 
 ### 当前三 App 旧环境：首次也由 Actions 发布
 
-[首次受信工作流](.github/workflows/aca-bootstrap-trusted.yml)只接受在[首次脚本](scripts/azure/aca_bootstrap.py)中预先固定的一个正式版本，从 `0004_pat_credential` 升至 `0009_keepalive_rules`；不是手动运行新环境首发脚本。用户已明确允许首次直接停止旧 API/worker，即使中断正在执行的操作；停止后数据库仍有未完成/未知工作时，先对账、不迁移。日常发布仍按上文排空协议执行。
+[首次受信工作流](.github/workflows/aca-bootstrap-trusted.yml)只接受在[首次脚本](scripts/azure/aca_bootstrap.py)中预先固定的一个正式版本，从 `0004_pat_credential` 升至 `0009_keepalive_rules`；不是手动运行新环境首发脚本。修复后的首次候选为 `v0.1.2`，正式入口和 OIDC 信任切换、候选 CI 及维护窗口确认完成前不要发布；已发布的 `v0.1.1` 仍固定旧入口。用户已明确允许首次直接停止旧 API/worker，即使中断正在执行的操作；停止后数据库仍有未完成/未知工作时，先对账、不迁移。日常发布仍按上文排空协议执行。
 
 按以下顺序准备；不需要在本机运行 Azure 部署命令：
 
-1. **先合入实现，得到受信 SHA `B`**：审阅并合入首次受信工作流、脚本及本模板，保持正式 caller 未启用。将实际合入的完整 SHA 作为 `B`，不要填分支、Tag 或尚未生成的 SHA。
+1. **先合入实现，得到受信 SHA `B`**：审阅并合入首次受信工作流、脚本及本模板，不在此步启用或切换正式 caller。将实际合入的完整 SHA 作为 `B`，不要填分支、Tag 或尚未生成的 SHA。
 2. **管理员一次性准备 GitHub/Azure 配置**：
    - 建立 bootstrap 专用 Entra 发布身份；仅授予既有三 App、指定迁移 Job/ACR/日志和目标环境所需权限，以及创建一个 keepalive App 必需的有界扩权。创建不存在的 App 可能涉及资源组级写权限，须明确审阅影响面；不给 Contributor、角色授权管理、Sandbox 数据面或秘密读取权限。独立 keepalive 托管身份提前准备并获目标 ACR 拉取/必要 assign 权限；**App 本身不手工创建**。
    - 配置两个 GitHub Environments：`aca-test`、`aca-test-bootstrap`。二者均须具名独立 reviewer、防自批、禁止管理员绕过，且只有 `Tag: v*` 规则。第二个 Environment 用于等待新 App Secret 配置完成，不是第二个部署入口。
    - 在**两个 Environment 各自**填写下表的 1 个 Variable、11 个 Secrets，再增加 Secret `ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID`（专用 keepalive 托管身份的完整 ARM ID）。资源、主机、tenant、bootstrap client 和 identity 在两处一致；各自的 GitHub Environment 数字 ID 和 OIDC subject 不同。不要依赖仓库/组织同名 Secret 回退，也不要放数据库连接串或运行时密钥。
    - bootstrap 身份分别配置两个精确 OIDC 联合凭据：`environment:aca-test` 和 `environment:aca-test-bootstrap`；二者都绑定 `event_name:release` 及 `job_workflow_ref:JumpStarGroup/copilot_sandbox/.github/workflows/aca-bootstrap-trusted.yml@B`。subject 的仓库部分使用真实 claim（可能带不可变 ID），其余 issuer/audience/claim 顺序沿用下文。不能信任任意 Environment 或 `main`。
    - 复核现有迁移 Job 为 Manual、单容器 `migration`、1/1、retry 0、timeout ≤600 秒、独立拉取身份及原生 Secret `migration-database-url`；确认私网 MySQL/TLS 和受限日志读取可用。日志请求使用 `https://api.loganalytics.azure.com`，令牌 audience 为当前租户已核验可用的 `https://api.loganalytics.io`；发布身份权限仍须验证。**不要预建门禁表、初始化零版本水位、手动升级数据库或启动旧 Job 默认命令。**
-3. **再合入唯一 caller，得到候选 `C`**：将[首次模板](.github/workflows/aca-release-bootstrap.yml.example)保存为 `.github/workflows/aca-release.yml`，将占位符替换为 `B`，经受保护 PR 合入。保留模板逐名传入的 12 个空字符串：GitHub 需要收到键名才会从受信 job 指定的 Environment 取值；留空可避免在 Environment 缺项时使用仓库或组织级值。不要删除列表或改用 `secrets: inherit`。不能同时启用普通发布 caller。检查 `C` 的 main push `Backend checks`、`Web build` 均成功，不拿 `B` 的 CI 代替。
+3. **再合入唯一 caller，得到候选 `C`**：将[首次模板](.github/workflows/aca-release-bootstrap.yml.example)保存为 `.github/workflows/aca-release.yml`，将占位符替换为 `B`，经受保护 PR 合入。模板逐名引用 12 个 Secret，不使用 `secrets: inherit` 或字面空字符串；GitHub 托管 runner 已用合成 Secret 验证环境值和缺项行为。由于同名仓库/组织 Secret 可能被回退，受信候选 job 先在无 Environment 范围检查所有传入值，任何非空值都阻断；此检查不输出值。环境 job 仍逐项拒绝缺失或非法值。不能同时启用普通发布 caller。检查 `C` 的 main push `Backend checks`、`Web build` 均成功，不拿 `B` 的 CI 代替。
 4. **发布首次正式 Release**：确认受信脚本中固定的版本未占用、不可变 Release 和 Tag 保护已启用，将 Tag 固定到 `C`；填写真实功能/修复与维护影响后发布，不选预发布。沿用上文说明格式，但 schema 必须为 `Schema: 0004_pat_credential -> 0009_keepalive_rules`，`Mode: maintenance`，`Window` 换为实际获准的 UTC 窗口，留足构建、两次审批和更新时间。候选固定后不再更改说明、caller、配置或信任。
 5. **第一次审批与安全录入 Secret**：独立审批人批准 `aca-test`，评论填写 `approve <run_id>/<attempt>`。Actions 构建并绑定 backend/web digest，创建无 ingress、无业务凭据的 keepalive 外壳，以固定 sleep 命令代替业务入口，再停止并确认所有 revision 零副本。它不会提前运行 keepalive 业务；Azure 是否短暂运行外壳需实际验证。待 prepare job 成功后，管理员仅在 Azure Portal 新 App 的 Secrets 中安全新增 `app-database-url`（同一已核验应用账号/数据库、TLS），**不重启 App、不改环境变量，不把值提供给 GitHub、聊天或 Issue**。
 6. **第二次审批后由 Actions 停站和升级**：确认 Secret 准备完成、维护窗口有效、没有并行人工部署/Job/直连数据库写入者后，独立审批人批准 `aca-test-bootstrap`，同样填写当前 `approve <run_id>/<attempt>`。Actions 重核两次批准，停止 web/API/worker、确认四 App 零旧副本，再通过私网 Job 预检、持数据库锁初始化并封闭门禁、迁移，最后配置/启动 API → worker → keepalive → web，验证健康、开门并写入真实首次版本水位。旧请求可能中断；外部未知结果不自动重试。

@@ -87,13 +87,56 @@ def test_bootstrap_caller_passes_all_environment_secret_names_without_fallback_v
     names.add("ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID")
 
     caller_secrets = caller.partition("    secrets:\n")[2].partition("    permissions:\n")[0]
-    assert set(caller_secrets.splitlines()) == {f"      {name}: ''" for name in names}
+    assert set(caller_secrets.splitlines()) == {
+        f"      {name}: ${{{{ secrets.{name} }}}}" for name in names
+    }
     declarations = trusted.partition("    secrets:\n")[2].partition("\n\n")[0].splitlines()
     assert set(zip(declarations[::2], declarations[1::2], strict=True)) == {
         (f"      {name}:", "        required: true") for name in names
     }
+    candidate_step = trusted.partition("      - name: Verify Release, Tag, main and CI\n")[2].partition(
+        "\n  prepare:\n")[0]
     for name in names:
-        assert trusted.count(f"{name}: ${{{{ secrets.{name} }}}}") == 3
+        assert trusted.count(f"{name}: ${{{{ secrets.{name} }}}}") == 4
+        assert f"{name}: ${{{{ secrets.{name} }}}}" in candidate_step
+    assert "assert_no_caller_release_secrets()" in (
+        ROOT / "scripts" / "azure" / "aca_bootstrap.py"
+    ).read_text(encoding="utf-8")
+
+
+def test_bootstrap_caller_scope_rejects_each_non_environment_value(bootstrap_module):
+    bootstrap = bootstrap_module
+    names = set(bootstrap.release.RELEASE_CONFIG_KEYS.values()) - {"ACA_RELEASE_GITHUB_ENVIRONMENT_ID"}
+    names.add("ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID")
+    bootstrap.assert_no_caller_release_secrets({})
+    bootstrap.assert_no_caller_release_secrets({name: "" for name in names})
+    for name in names:
+        with pytest.raises(bootstrap.ReleaseError, match=f"^caller_secret_not_environment_scoped_{name}$") as error:
+            bootstrap.assert_no_caller_release_secrets({name: "synthetic-caller-value"})
+        assert "synthetic-caller-value" not in str(error.value)
+    with pytest.raises(bootstrap.ReleaseError, match="caller_secret_not_environment_scoped"):
+        bootstrap.assert_no_caller_release_secrets({"ACA_RELEASE_AZURE_CLIENT_ID": " "})
+
+
+def test_bootstrap_candidate_rejects_caller_secret_before_release_check(bootstrap_module, monkeypatch):
+    bootstrap = bootstrap_module
+    monkeypatch.setenv("ACA_RELEASE_AZURE_CLIENT_ID", "synthetic-caller-value")
+    monkeypatch.setattr("sys.argv", ["aca_bootstrap", "candidate"])
+    monkeypatch.setattr(bootstrap, "check_candidate", lambda: pytest.fail("release check was reached"))
+    with pytest.raises(SystemExit, match="caller_secret_not_environment_scoped_ACA_RELEASE_AZURE_CLIENT_ID"):
+        bootstrap.main()
+
+
+def test_bootstrap_accepts_only_the_new_first_release(bootstrap_module, monkeypatch):
+    bootstrap = bootstrap_module
+    from release_gate import cutover
+    plan = cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
+    selected = bootstrap.release.Candidate("v0.1.2", "a" * 40, "21")
+    monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, plan))
+    assert bootstrap.check_candidate() == (selected, plan)
+    monkeypatch.setattr(bootstrap, "candidate", lambda: (replace(selected, tag="v0.1.1"), plan))
+    with pytest.raises(bootstrap.ReleaseError, match="not_the_approved_bootstrap_release"):
+        bootstrap.check_candidate()
 
 
 @pytest.mark.parametrize("scenario, error", (
