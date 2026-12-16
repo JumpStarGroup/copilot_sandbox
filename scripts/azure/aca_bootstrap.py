@@ -18,7 +18,7 @@ COMPLETE_ENVIRONMENT = "aca-test-bootstrap"
 KEY = "bootstrap-checkpoint"
 MANIFEST = "aca-bootstrap-images.json"
 OLD_APPS = ("api", "worker", "web")
-FIRST_TAG = "v0.1.1"
+FIRST_TAG = "v0.1.2"
 SOURCE = "0004_pat_credential"
 TARGET = "0009_keepalive_rules"
 SHELL_COMMAND = ["python", "-c", "import time; time.sleep(3600)"]
@@ -26,6 +26,15 @@ AZURE_SETTINGS = (
     "AZURE_AUTH_MODE", "AZURE_SUBSCRIPTION_ID", "AZURE_RESOURCE_GROUP", "AZURE_SANDBOX_GROUP",
     "AZURE_REGION", "AZURE_SANDBOX_API_VERSION",
 )
+
+
+def assert_no_caller_release_secrets(source=None):
+    source = os.environ if source is None else source
+    names = (name for name in release.RELEASE_CONFIG_KEYS.values()
+             if name != "ACA_RELEASE_GITHUB_ENVIRONMENT_ID")
+    for name in (*names, "ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID"):
+        if source.get(name):
+            raise ReleaseError(f"caller_secret_not_environment_scoped_{name}")
 
 
 def fingerprint(value):
@@ -392,6 +401,8 @@ def main():
     parser.add_argument("--candidate-dir", default="candidate")
     args = parser.parse_args()
     try:
+        if args.command == "candidate":
+            assert_no_caller_release_secrets()
         selected, plan = check_candidate()
         run, attempt = run_identity()
         if args.command == "candidate":
