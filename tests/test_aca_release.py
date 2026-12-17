@@ -127,14 +127,29 @@ def test_bootstrap_candidate_rejects_caller_secret_before_release_check(bootstra
         bootstrap.main()
 
 
+def test_bootstrap_evidence_failure_reports_phase_without_payload(bootstrap_module, monkeypatch, tmp_path):
+    bootstrap = bootstrap_module
+    monkeypatch.setattr("sys.argv", ["aca_bootstrap", "prepare"])
+
+    def malformed():
+        raise TypeError("synthetic-private-payload")
+
+    monkeypatch.setattr(bootstrap, "check_candidate", malformed)
+    with pytest.raises(SystemExit, match="candidate/TypeError") as error:
+        bootstrap.main()
+    summary = (tmp_path / "summary.txt").read_text(encoding="utf-8")
+    assert "candidate/TypeError" in summary
+    assert "synthetic-private-payload" not in str(error.value) + summary
+
+
 def test_bootstrap_accepts_only_the_new_first_release(bootstrap_module, monkeypatch):
     bootstrap = bootstrap_module
     from release_gate import cutover
     plan = cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
-    selected = bootstrap.release.Candidate("v0.1.2", "a" * 40, "21")
+    selected = bootstrap.release.Candidate("v0.1.3", "a" * 40, "21")
     monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, plan))
     assert bootstrap.check_candidate() == (selected, plan)
-    monkeypatch.setattr(bootstrap, "candidate", lambda: (replace(selected, tag="v0.1.1"), plan))
+    monkeypatch.setattr(bootstrap, "candidate", lambda: (replace(selected, tag="v0.1.2"), plan))
     with pytest.raises(bootstrap.ReleaseError, match="not_the_approved_bootstrap_release"):
         bootstrap.check_candidate()
 
@@ -535,7 +550,7 @@ def test_retryable_uses_original_manifest_even_when_apps_are_stopped(release_mod
     assert not probes
 
 
-@pytest.mark.parametrize("changed", ("worker_ingress", "web_http", "job_identity", "job_secret"))
+@pytest.mark.parametrize("changed", ("worker_ingress", "web_http", "job_identity", "job_secret", "job_null_secrets"))
 def test_release_rejects_changes_to_critical_target_settings(release_modules, release_target, changed):
     aca, gate = release_modules
     target, records, _, writes, _ = release_target
@@ -545,6 +560,8 @@ def test_release_rejects_changes_to_critical_target_settings(release_modules, re
         job["configuration"]["registries"][0]["identity"] = "system"
     elif changed == "job_secret":
         job["template"]["containers"][0]["env"][0]["secretRef"] = "other"
+    elif changed == "job_null_secrets":
+        job["configuration"]["secrets"] = None
     else:
         role = {"worker_ingress": "worker", "web_http": "web"}[changed]
         settings = records[target["apps"][role]]["properties"]["configuration"]
@@ -962,8 +979,20 @@ def bootstrap_target(bootstrap_module, release_target, monkeypatch):
     return az, records, writes
 
 
+def test_bootstrap_legacy_baseline_accepts_null_web_secret_metadata(bootstrap_module, bootstrap_target):
+    az, records, writes = bootstrap_target
+    config = records[az.apps["web"]]["properties"]["configuration"]
+    config["secrets"] = None
+    digests, _ = az.legacy_baseline()
+    assert set(digests) == set(bootstrap_module.OLD_APPS)
+    assert not writes
+    config["secrets"] = {}
+    with pytest.raises(bootstrap_module.ReleaseError, match="invalid_secret_metadata"):
+        az.legacy_baseline()
+
+
 @pytest.mark.parametrize("scenario", (
-    "valid", "missing_secret", "replica", "environment", "tag", "scale", "identity", "secret_value",
+    "valid", "missing_secret", "null_secrets", "replica", "environment", "tag", "scale", "identity", "secret_value",
 ))
 def test_bootstrap_shell_has_no_business_credentials_or_ingress_and_requires_confirmed_stop(
         bootstrap_module, bootstrap_target, scenario):
@@ -981,6 +1010,9 @@ def test_bootstrap_shell_has_no_business_credentials_or_ingress_and_requires_con
     props["configuration"]["secrets"] = [{"name": "app-database-url"}]
     if scenario == "missing_secret":
         props["configuration"]["secrets"] = []
+    elif scenario == "null_secrets":
+        props["configuration"]["secrets"] = None
+        az.assert_shell(image, require_secret=False)
     elif scenario == "replica":
         records[az.apps["keepalive"] + "/revisions"]["value"][0]["properties"]["replicas"] = 1
     elif scenario == "environment":
