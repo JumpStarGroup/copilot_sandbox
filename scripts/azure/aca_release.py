@@ -55,7 +55,7 @@ RESOURCE = re.compile(
     rf"/subscriptions/({GUID})/resourceGroups/[a-zA-Z0-9_.()-]{{1,90}}"
     r"/providers/([a-zA-Z.]+)/([a-zA-Z]+)/([a-z0-9-]{2,63})", re.I,
 )
-PHASES = {"closed", "verified", "retryable", "reserved", "images", "inspect", "upgrade", "drain", "fence",
+PHASES = {"closed", "verified", "retryable", "reserved", "images", "inspect", "preflight", "upgrade", "drain", "fence",
           "reopen", "verify"} | {
     f"{op}-{app}" for op in ("stop", "update", "start") for app in APPS
 }
@@ -416,6 +416,16 @@ class Azure:
                 for item in executions["value"]):
             raise ReleaseError("migration_job_in_flight_or_unknown")
 
+    def assert_execution_history(self, expected_ids: tuple[str, ...]):
+        executions = self.arm(self.job + "/executions")
+        items = executions.get("value")
+        expected = {execution_id.lower() for execution_id in expected_ids}
+        if (executions.get("nextLink") or not isinstance(items, list)
+                or len(items) != len(expected_ids) or len(expected) != len(expected_ids)
+                or any(item["properties"]["status"] != "Succeeded" for item in items)
+                or {item["id"].lower() for item in items} != expected):
+            raise ReleaseError("migration_execution_history_changed")
+
     def checkpoint(self):
         path = self.apps["web"] + "/providers/Microsoft.Resources/tags/default"
         tags = self.arm(path, "2021-04-01")["properties"]["tags"]
@@ -490,10 +500,18 @@ class Azure:
         self.arm(self.apps[name], method="PATCH", payload={"properties": {"template": template | {"revisionSuffix": suffix}}})
 
     def migration(self, image, action, correlation, sha, source=""):
-        self.assert_job_idle()
+        _, receipt = self.migration_execution(image, action, correlation, sha, source)
+        return receipt
+
+    def migration_execution(self, image, action, correlation, sha, source="",
+                            *, expected_executions: tuple[str, ...] | None = None):
+        if expected_executions is None:
+            self.assert_job_idle()
         container = self.job_template()
         args = [action, correlation, sha] + ([source] if source else [])
         command = ["python", "-m", "backend.cloud_release"]
+        if expected_executions is not None:
+            self.assert_execution_history(expected_executions)
         result = self.arm(self.job + "/start", method="POST", payload={"containers": [{
             "name": "migration", "image": image, "resources": container["resources"], "command": command, "args": args,
             "env": [{"name": "DATABASE_URL", "secretRef": MIGRATION_SECRET},
@@ -501,12 +519,12 @@ class Azure:
                     {"name": "MYSQL_HOST", "value": self.target["mysql_host"]}],
         }]})
         name = result.get("name", "")
+        execution_id = f"{self.job}/executions/{name}"
         if (not re.fullmatch(r"[a-z0-9-]{1,95}", name)
-                or result.get("id", "").lower() != f"{self.job}/executions/{name}".lower()):
+                or result.get("id", "").lower() != execution_id.lower()):
             raise ReleaseError("migration_execution_identity_unknown")
 
         def check():
-            execution_id = self.job + "/executions/" + name
             response = self.arm(execution_id)
             if response["id"].lower() != execution_id.lower():
                 raise ReleaseError("migration_execution_mismatch")
@@ -520,11 +538,18 @@ class Azure:
                 return None
             return self.job_result(name, correlation, action)
 
-        return poll(check, 720, "migration_outcome_unknown")
+        return execution_id, poll(check, 720, "migration_outcome_unknown")
 
-    def job_result(self, name, correlation, action):
+    def job_result(self, name, correlation, action, *, interval=None):
         job = self.job.rsplit("/", 1)[1]
-        query = ("ContainerAppConsoleLogs | where TimeGenerated > ago(2h) "
+        time_filter = "TimeGenerated > ago(2h)"
+        if interval is not None:
+            stamp = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+            if (not isinstance(interval, tuple) or len(interval) != 2
+                    or not all(isinstance(value, str) and stamp.fullmatch(value) for value in interval)):
+                raise ReleaseError("migration_evidence_interval_invalid")
+            time_filter = f"TimeGenerated between (datetime({interval[0]}) .. datetime({interval[1]}))"
+        query = (f"ContainerAppConsoleLogs | where {time_filter} "
                  f"| where _ResourceId =~ '{self.env}' "
                  f"| where JobName == '{job}' and ContainerName == 'migration' "
                  f"and ContainerGroupName startswith '{name}-' "
@@ -591,6 +616,35 @@ def archive_context(candidate_dir, sha, target):
                            or part.endswith((".pem", ".key")) for part in parts)):
                 raise ReleaseError("invalid_build_context_entry")
         tar.extractall(target, filter="data")
+
+
+def archive_manifest(candidate_dir, sha):
+    roots = ["backend", "migrations", "alembic.ini", "requirements.txt", "frontend", "infra/aca-release-gate.sql"]
+    args = ["git", "-C", candidate_dir]
+    if executable(args + ["rev-parse", "HEAD"]).decode().strip() != sha:
+        raise ReleaseError("checkout_commit_mismatch")
+    archive = executable(args + ["archive", "--format=tar", sha, "--", *roots])
+    entries = {}
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
+        for member in tar.getmembers():
+            path = member.name
+            parts = path.lower().split("/")
+            if (not path or path.startswith("/") or "\\" in path or ".." in parts
+                    or any(part.startswith(".env") or part in {".git", ".npmrc", "node_modules", "certs"}
+                           or part.endswith((".pem", ".key")) for part in parts)
+                    or not (member.isfile() or member.isdir()) or path in entries):
+                raise ReleaseError("invalid_build_context_entry")
+            if member.isdir():
+                entries[path] = {"type": "directory", "mode": member.mode & 0o777}
+            else:
+                stream = tar.extractfile(member)
+                if stream is None:
+                    raise ReleaseError("invalid_build_context_entry")
+                digest = hashlib.sha256(stream.read()).hexdigest()
+                entries[path] = {"type": "file", "mode": member.mode & 0o777, "sha256": digest}
+    if not entries:
+        raise ReleaseError("empty_build_context")
+    return entries
 
 
 def registry(az):

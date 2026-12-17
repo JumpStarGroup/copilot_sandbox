@@ -112,11 +112,14 @@ jobs:
         run: python3 trusted/scripts/azure/aca_bootstrap.py candidate
 
   prepare:
-    name: Prepare images and stopped keepalive shell
+    name: Verify original inspect evidence and prepare recovery artifact
     needs: candidate
     environment: aca-test
     runs-on: ubuntu-24.04
     timeout-minutes: 50
+    outputs:
+      artifact_id: ${{ steps.recovery.outputs.artifact-id }}
+      artifact_digest: ${{ steps.recovery.outputs.artifact-digest }}
     permissions:
       contents: read
       actions: read
@@ -139,7 +142,13 @@ jobs:
           ref: ${{ needs.candidate.outputs.commit }}
           path: candidate
           persist-credentials: false
-      - name: Reserve first deployment and build immutable images
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: JumpStarGroup/copilot_sandbox
+          ref: d25acbad8e5725cf33b1c6820a4c4d691e19abb3
+          path: original-candidate
+          persist-credentials: false
+      - name: Verify original evidence and reused images
         env:
           AZURE_CONFIG_DIR: ${{ runner.temp }}/aca-bootstrap-azure
           GH_TOKEN: ${{ github.token }}
@@ -160,41 +169,16 @@ jobs:
           ACA_RELEASE_WEB_ID: ${{ secrets.ACA_RELEASE_WEB_ID }}
           ACA_RELEASE_MYSQL_HOST: ${{ secrets.ACA_RELEASE_MYSQL_HOST }}
           ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID: ${{ secrets.ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID }}
-        run: python3 trusted/scripts/azure/aca_bootstrap.py prepare
-      - name: Save first deployment manifest
-        id: manifest
-        if: ${{ hashFiles('aca-bootstrap-images.json') != '' }}
+        run: python3 trusted/scripts/azure/aca_bootstrap.py recovery-prepare --original-dir original-candidate
+      - name: Save inspect recovery evidence
+        id: recovery
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: aca-bootstrap-images-${{ github.run_attempt }}
-          path: aca-bootstrap-images.json
+          name: aca-bootstrap-recovery-${{ github.run_attempt }}
+          path: aca-bootstrap-recovery.json
           if-no-files-found: error
           overwrite: false
           retention-days: 90
-      - name: Verify manifest and create stopped shell
-        env:
-          AZURE_CONFIG_DIR: ${{ runner.temp }}/aca-bootstrap-azure
-          GH_TOKEN: ${{ github.token }}
-          APPROVAL_CANDIDATE_SHA: ${{ needs.candidate.outputs.commit }}
-          APPROVAL_NOTES_HASH: ${{ needs.candidate.outputs.notes }}
-          TRUSTED_WORKFLOW_SHA: ${{ needs.candidate.outputs.trusted }}
-          TRUSTED_ARTIFACT_ID: ${{ steps.manifest.outputs.artifact-id }}
-          TRUSTED_ARTIFACT_DIGEST: ${{ steps.manifest.outputs.artifact-digest }}
-          ACA_RELEASE_GITHUB_ENVIRONMENT_ID: ${{ vars.ACA_RELEASE_GITHUB_ENVIRONMENT_ID }}
-          ACA_RELEASE_AZURE_CLIENT_ID: ${{ secrets.ACA_RELEASE_AZURE_CLIENT_ID }}
-          ACA_RELEASE_AZURE_TENANT_ID: ${{ secrets.ACA_RELEASE_AZURE_TENANT_ID }}
-          ACA_RELEASE_OIDC_SUBJECT: ${{ secrets.ACA_RELEASE_OIDC_SUBJECT }}
-          ACA_RELEASE_ACA_ENVIRONMENT_ID: ${{ secrets.ACA_RELEASE_ACA_ENVIRONMENT_ID }}
-          ACA_RELEASE_REGISTRY_ID: ${{ secrets.ACA_RELEASE_REGISTRY_ID }}
-          ACA_RELEASE_MIGRATION_JOB_ID: ${{ secrets.ACA_RELEASE_MIGRATION_JOB_ID }}
-          ACA_RELEASE_LOG_WORKSPACE_ID: ${{ secrets.ACA_RELEASE_LOG_WORKSPACE_ID }}
-          ACA_RELEASE_API_ID: ${{ secrets.ACA_RELEASE_API_ID }}
-          ACA_RELEASE_WORKER_ID: ${{ secrets.ACA_RELEASE_WORKER_ID }}
-          ACA_RELEASE_KEEPALIVE_ID: ${{ secrets.ACA_RELEASE_KEEPALIVE_ID }}
-          ACA_RELEASE_WEB_ID: ${{ secrets.ACA_RELEASE_WEB_ID }}
-          ACA_RELEASE_MYSQL_HOST: ${{ secrets.ACA_RELEASE_MYSQL_HOST }}
-          ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID: ${{ secrets.ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID }}
-        run: python3 trusted/scripts/azure/aca_bootstrap.py seal
 
   complete:
     name: Stop legacy services, migrate and publish four apps
@@ -218,10 +202,24 @@ jobs:
           ref: ${{ needs.candidate.outputs.trusted }}
           path: trusted
           persist-credentials: false
-      - name: Verify approval, stop, migrate and publish
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: JumpStarGroup/copilot_sandbox
+          ref: ${{ needs.candidate.outputs.commit }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: JumpStarGroup/copilot_sandbox
+          ref: d25acbad8e5725cf33b1c6820a4c4d691e19abb3
+          path: original-candidate
+          persist-credentials: false
+      - name: Revalidate approvals and evidence, preflight and recover
         env:
           AZURE_CONFIG_DIR: ${{ runner.temp }}/aca-bootstrap-azure
           GH_TOKEN: ${{ github.token }}
+          TRUSTED_ARTIFACT_ID: ${{ needs.prepare.outputs.artifact_id }}
+          TRUSTED_ARTIFACT_DIGEST: ${{ needs.prepare.outputs.artifact_digest }}
           APPROVAL_CANDIDATE_SHA: ${{ needs.candidate.outputs.commit }}
           APPROVAL_NOTES_HASH: ${{ needs.candidate.outputs.notes }}
           TRUSTED_WORKFLOW_SHA: ${{ needs.candidate.outputs.trusted }}
@@ -239,4 +237,4 @@ jobs:
           ACA_RELEASE_WEB_ID: ${{ secrets.ACA_RELEASE_WEB_ID }}
           ACA_RELEASE_MYSQL_HOST: ${{ secrets.ACA_RELEASE_MYSQL_HOST }}
           ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID: ${{ secrets.ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID }}
-        run: python3 trusted/scripts/azure/aca_bootstrap.py complete
+        run: python3 trusted/scripts/azure/aca_bootstrap.py recovery-complete --original-dir original-candidate
