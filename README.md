@@ -305,7 +305,7 @@ schema 相同且新旧应用可短时共存时用 `Mode: rolling`，不关门、
 
 ### 当前三 App 旧环境：首次也由 Actions 发布
 
-[首次受信工作流](.github/workflows/aca-bootstrap-trusted.yml)只接受在[首次脚本](scripts/azure/aca_bootstrap.py)中预先固定的一个正式版本，从 `0004_pat_credential` 升至 `0009_keepalive_rules`；不是手动运行新环境首发脚本。修复后的首次候选为 `v0.1.2`，正式入口和 OIDC 信任切换、候选 CI 及维护窗口确认完成前不要发布；已发布的 `v0.1.1` 仍固定旧入口。用户已明确允许首次直接停止旧 API/worker，即使中断正在执行的操作；停止后数据库仍有未完成/未知工作时，先对账、不迁移。日常发布仍按上文排空协议执行。
+[首次受信工作流](.github/workflows/aca-bootstrap-trusted.yml)只接受在[首次脚本](scripts/azure/aca_bootstrap.py)中预先固定的一个正式版本，从 `0004_pat_credential` 升至 `0009_keepalive_rules`；不是手动运行新环境首发脚本。修复后的首次候选为 `v0.1.3`，正式入口和 OIDC 信任切换、候选 CI 及维护窗口确认完成前不要发布；已发布的 `v0.1.2` 仍固定旧入口，不能通过重跑采用修复。用户已明确允许首次直接停止旧 API/worker，即使中断正在执行的操作；停止后数据库仍有未完成/未知工作时，先对账、不迁移。日常发布仍按上文排空协议执行。
 
 按以下顺序准备；不需要在本机运行 Azure 部署命令：
 
@@ -327,6 +327,8 @@ Azure tags 是持久检查点，不是原子锁；两个工作流共享 GitHub �
 **首次失败处理**：停旧服务前失败，旧站不变。只在已绑定清单、外壳准备完毕的干净 `images` 阶段，允许原 run **Re-run all jobs**、重新取得两次本 attempt 审批，沿用原 digest；已经 `verified` 仅复验。`reserved`、创建外壳中、停站中、门禁/DDL/更新中等未确认阶段一律先对账，不自动恢复或重建镜像。首次流程**不接受直接改为日常的 `retryable` 来重放**；任何人工处置须先核验 Job/ARM 终态、实际完整结构、门禁与四 App 状态并独立授权。部分 DDL 不盲重跑、不 `stamp`、不自动降级或启动不兼容旧镜像。只读 `legacy_snapshot_unfenced` 仅表示所查快照，不代表外部操作均结束。
 
 如配置键已存在而所有 Secret 仍为空，先检查 Release 指向的 caller 是否传递了名单。重跑不会采用新的 caller。确认原 run 没有 Azure 检查点、镜像清单、新 App 或迁移执行后，保留失败 Release，由发布负责人确认新的版本和窗口，再按上述 `B`、`C` 顺序修订、审阅和发布。
+
+ARM 可能对没有 Secret 的应用返回 `configuration.secrets: null`；预检将其视为无 Secret，但不会放宽迁移 Job 或第二次审批后的 keepalive Secret 要求。若摘要显示 `阶段/异常类别`，按该阶段对账，不提交原始 Azure 响应、凭据或异常详情。
 
 ### 日常发布配置参考（已有四 App 基线，需要独立授权）
 

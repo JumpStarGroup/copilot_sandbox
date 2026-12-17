@@ -181,6 +181,19 @@ def single(template):
     return containers[0]
 
 
+def secret_metadata(configuration):
+    secrets = configuration.get("secrets")
+    if secrets is None:
+        return []
+    if not isinstance(secrets, list) or any(
+            not isinstance(secret, dict) or not isinstance(secret.get("name"), str) or not secret["name"]
+            for secret in secrets):
+        raise ReleaseError("invalid_secret_metadata")
+    if any(secret.get("value") is not None for secret in secrets):
+        raise ReleaseError("unexpected_secret_value")
+    return secrets
+
+
 def executable(args, *, stdin=None, env=None, timeout=90):
     try:
         result = subprocess.run(args, input=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -304,8 +317,7 @@ class Azure:
                 or (props.get("environmentId") or props.get("managedEnvironmentId", "")).lower() != self.env.lower()
                 or props["provisioningState"] != "Succeeded"):
             raise ReleaseError(f"{key}_target_or_provisioning_mismatch")
-        if any(secret.get("value") is not None for secret in props["configuration"].get("secrets", [])):
-            raise ReleaseError("unexpected_secret_value")
+        secret_metadata(props["configuration"])
         return response
 
     def app(self, name):
@@ -357,12 +369,13 @@ class Azure:
         record = self.checked("job", self.job)
         job = record["properties"]
         config = job["configuration"]
+        secrets = secret_metadata(config)
         if (config["triggerType"] != "Manual" or config["replicaRetryLimit"] != 0
                 or not 1 <= config["replicaTimeout"] <= 600
                 or config["manualTriggerConfig"]["parallelism"] != 1
                 or config["manualTriggerConfig"]["replicaCompletionCount"] != 1
-                or [secret["name"] for secret in config["secrets"]] != [MIGRATION_SECRET]
-                or config["secrets"][0].get("keyVaultUrl")):
+                or [secret["name"] for secret in secrets] != [MIGRATION_SECRET]
+                or secrets[0].get("keyVaultUrl")):
             raise ReleaseError("unsafe_migration_job")
         identity = record["identity"]
         assigned = identity.get("userAssignedIdentities", {})

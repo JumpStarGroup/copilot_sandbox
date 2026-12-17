@@ -18,7 +18,7 @@ COMPLETE_ENVIRONMENT = "aca-test-bootstrap"
 KEY = "bootstrap-checkpoint"
 MANIFEST = "aca-bootstrap-images.json"
 OLD_APPS = ("api", "worker", "web")
-FIRST_TAG = "v0.1.2"
+FIRST_TAG = "v0.1.3"
 SOURCE = "0004_pat_credential"
 TARGET = "0009_keepalive_rules"
 SHELL_COMMAND = ["python", "-c", "import time; time.sleep(3600)"]
@@ -209,7 +209,8 @@ class BootstrapAzure(release.Azure):
         props = record["properties"]
         config, template = props["configuration"], props["template"]
         container = release.single(template)
-        names = [item["name"] for item in config.get("secrets", [])]
+        secrets = release.secret_metadata(config)
+        names = [item["name"] for item in secrets]
         registries = config["registries"]
         if (container["name"] != "keepalive" or container["image"] != image
                 or container["command"] != SHELL_COMMAND or container.get("args") or container.get("env")
@@ -223,7 +224,7 @@ class BootstrapAzure(release.Azure):
                 or record["identity"]["type"] != "UserAssigned"
                 or {key.lower() for key in record["identity"]["userAssignedIdentities"]} != {self.identity.lower()}
                 or names not in ([], ["app-database-url"]) or require_secret and names != ["app-database-url"]
-                or any(item.get("keyVaultUrl") for item in config.get("secrets", []))
+                or any(item.get("keyVaultUrl") for item in secrets)
                 or not self.stopped_legacy("keepalive")):
             raise ReleaseError("keepalive_shell_or_secret_not_ready")
         return props
@@ -400,6 +401,7 @@ def main():
     parser.add_argument("command", choices=("candidate", "prepare", "seal", "complete"))
     parser.add_argument("--candidate-dir", default="candidate")
     args = parser.parse_args()
+    phase = "candidate"
     try:
         if args.command == "candidate":
             assert_no_caller_release_secrets()
@@ -415,12 +417,15 @@ def main():
                 or plan.notes_hash != os.environ["APPROVAL_NOTES_HASH"]):
             raise ReleaseError("approved_candidate_mismatch")
         environment = COMPLETE_ENVIRONMENT if args.command == "complete" else release.ENVIRONMENT
+        phase = "target_config"
         target = release.release_target_from_environment()
+        phase = "approval"
         approval(run, attempt, str(target["github_environment_id"]), maintenance=True, environment=environment)
         if args.command == "complete":
             first_environment = release.github(f"/environments/{release.ENVIRONMENT}")
             approval(run, attempt, str(first_environment["id"]), maintenance=True)
         plan.check_window()
+        phase = "checkpoint"
         identity = os.environ["ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID"]
         az = BootstrapAzure(target, identity, environment)
         checkpoint = az.bootstrap_checkpoint()
@@ -429,6 +434,7 @@ def main():
         if checkpoint is not None and checkpoint.stage not in {"images", "verified", "reserved"}:
             raise ReleaseError("bootstrap_reconciliation_required")
         if args.command == "prepare":
+            phase = "prepare_preflight"
             if checkpoint is not None:
                 if checkpoint.stage not in {"images", "verified"}:
                     raise ReleaseError("bootstrap_reconciliation_required")
@@ -445,6 +451,7 @@ def main():
             az.keepalive_identity()
             base, fingerprints = az.legacy_baseline()
             _, host = release.registry(az)
+            phase = "reserve_and_build"
             az.record_bootstrap(None, release.Checkpoint("reserved", selected, run, attempt, attempt))
             digests = release.images(az, host, selected, run, attempt, args.candidate_dir)
             Path(MANIFEST).write_text(json.dumps({
@@ -455,6 +462,7 @@ def main():
         elif checkpoint is None:
             raise ReleaseError("bootstrap_checkpoint_missing")
         elif args.command == "seal":
+            phase = "seal"
             if checkpoint.stage == "verified":
                 summary("- This candidate is already deployed; the final job will only verify it.")
                 return
@@ -474,6 +482,7 @@ def main():
             az.record_bootstrap(checkpoint, replace(checkpoint, stage="images"))
             prepared_summary()
         elif checkpoint.stage == "verified":
+            phase = "verify"
             daily = release.Checkpoint.parse(az.tags().get(release.KEY))
             if (daily.selected, daily.run, daily.manifest_attempt, daily.attempt, daily.stage) != (
                     selected, run, checkpoint.manifest_attempt, checkpoint.attempt, "closed"):
@@ -483,6 +492,7 @@ def main():
             verify(az, checkpoint, desired, plan, attempt)
             summary("- Previously completed first deployment verified; no deployment writes performed.")
         elif checkpoint.stage == "images":
+            phase = "complete"
             complete(az, checkpoint, read_manifest(az, checkpoint), plan, attempt)
         else:
             raise ReleaseError("bootstrap_reconciliation_required")
@@ -490,10 +500,12 @@ def main():
         summary(f"- **First deployment blocked or unconfirmed:** `{error}`. No automatic replay or rollback; "
                 "reconcile the checkpoint, Job and schema before retrying.")
         raise SystemExit(f"First deployment blocked: {error}") from None
-    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError):
-        summary("- **First deployment blocked or unconfirmed:** evidence is missing or malformed. "
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError) as error:
+        diagnostic = f"{phase}/{type(error).__name__}"
+        summary(f"- **First deployment blocked or unconfirmed:** `{diagnostic}`. "
                 "Reconcile the checkpoint, Job and schema before retrying.")
-        raise SystemExit("First deployment evidence is missing or malformed; reconcile before retrying.") from None
+        raise SystemExit(f"First deployment evidence is missing or malformed ({diagnostic}); "
+                         "reconcile before retrying.") from None
 
 
 if __name__ == "__main__":
