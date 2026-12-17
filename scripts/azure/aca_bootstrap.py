@@ -28,15 +28,6 @@ AZURE_SETTINGS = (
 )
 
 
-def assert_no_caller_release_secrets(source=None):
-    source = os.environ if source is None else source
-    names = (name for name in release.RELEASE_CONFIG_KEYS.values()
-             if name != "ACA_RELEASE_GITHUB_ENVIRONMENT_ID")
-    for name in (*names, "ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID"):
-        if source.get(name):
-            raise ReleaseError(f"caller_secret_not_environment_scoped_{name}")
-
-
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -404,7 +395,7 @@ def main():
     phase = "candidate"
     try:
         if args.command == "candidate":
-            assert_no_caller_release_secrets()
+            release.assert_no_caller_release_secrets(extra=("ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID",))
         selected, plan = check_candidate()
         run, attempt = run_identity()
         if args.command == "candidate":
