@@ -2,6 +2,31 @@ name: Trusted ACA test release
 
 on:
   workflow_call:
+    secrets:
+      ACA_RELEASE_AZURE_CLIENT_ID:
+        required: true
+      ACA_RELEASE_AZURE_TENANT_ID:
+        required: true
+      ACA_RELEASE_OIDC_SUBJECT:
+        required: true
+      ACA_RELEASE_ACA_ENVIRONMENT_ID:
+        required: true
+      ACA_RELEASE_REGISTRY_ID:
+        required: true
+      ACA_RELEASE_MIGRATION_JOB_ID:
+        required: true
+      ACA_RELEASE_LOG_WORKSPACE_ID:
+        required: true
+      ACA_RELEASE_API_ID:
+        required: true
+      ACA_RELEASE_WORKER_ID:
+        required: true
+      ACA_RELEASE_KEEPALIVE_ID:
+        required: true
+      ACA_RELEASE_WEB_ID:
+        required: true
+      ACA_RELEASE_MYSQL_HOST:
+        required: true
 
 permissions: {}
 
@@ -69,7 +94,19 @@ jobs:
         name: Verify Release, Tag, main and CI
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 trusted/scripts/azure/release_gate.py
+          ACA_RELEASE_AZURE_CLIENT_ID: ${{ secrets.ACA_RELEASE_AZURE_CLIENT_ID }}
+          ACA_RELEASE_AZURE_TENANT_ID: ${{ secrets.ACA_RELEASE_AZURE_TENANT_ID }}
+          ACA_RELEASE_OIDC_SUBJECT: ${{ secrets.ACA_RELEASE_OIDC_SUBJECT }}
+          ACA_RELEASE_ACA_ENVIRONMENT_ID: ${{ secrets.ACA_RELEASE_ACA_ENVIRONMENT_ID }}
+          ACA_RELEASE_REGISTRY_ID: ${{ secrets.ACA_RELEASE_REGISTRY_ID }}
+          ACA_RELEASE_MIGRATION_JOB_ID: ${{ secrets.ACA_RELEASE_MIGRATION_JOB_ID }}
+          ACA_RELEASE_LOG_WORKSPACE_ID: ${{ secrets.ACA_RELEASE_LOG_WORKSPACE_ID }}
+          ACA_RELEASE_API_ID: ${{ secrets.ACA_RELEASE_API_ID }}
+          ACA_RELEASE_WORKER_ID: ${{ secrets.ACA_RELEASE_WORKER_ID }}
+          ACA_RELEASE_KEEPALIVE_ID: ${{ secrets.ACA_RELEASE_KEEPALIVE_ID }}
+          ACA_RELEASE_WEB_ID: ${{ secrets.ACA_RELEASE_WEB_ID }}
+          ACA_RELEASE_MYSQL_HOST: ${{ secrets.ACA_RELEASE_MYSQL_HOST }}
+        run: python3 trusted/scripts/azure/aca_release.py candidate
 
   publish:
     name: Publish to ACA test
@@ -112,6 +149,7 @@ jobs:
           ACA_RELEASE_ACA_ENVIRONMENT_ID: ${{ secrets.ACA_RELEASE_ACA_ENVIRONMENT_ID }}
           ACA_RELEASE_REGISTRY_ID: ${{ secrets.ACA_RELEASE_REGISTRY_ID }}
           ACA_RELEASE_MIGRATION_JOB_ID: ${{ secrets.ACA_RELEASE_MIGRATION_JOB_ID }}
+          ACA_RELEASE_LOG_WORKSPACE_ID: ${{ secrets.ACA_RELEASE_LOG_WORKSPACE_ID }}
           ACA_RELEASE_API_ID: ${{ secrets.ACA_RELEASE_API_ID }}
           ACA_RELEASE_WORKER_ID: ${{ secrets.ACA_RELEASE_WORKER_ID }}
           ACA_RELEASE_KEEPALIVE_ID: ${{ secrets.ACA_RELEASE_KEEPALIVE_ID }}
@@ -142,6 +180,7 @@ jobs:
           ACA_RELEASE_ACA_ENVIRONMENT_ID: ${{ secrets.ACA_RELEASE_ACA_ENVIRONMENT_ID }}
           ACA_RELEASE_REGISTRY_ID: ${{ secrets.ACA_RELEASE_REGISTRY_ID }}
           ACA_RELEASE_MIGRATION_JOB_ID: ${{ secrets.ACA_RELEASE_MIGRATION_JOB_ID }}
+          ACA_RELEASE_LOG_WORKSPACE_ID: ${{ secrets.ACA_RELEASE_LOG_WORKSPACE_ID }}
           ACA_RELEASE_API_ID: ${{ secrets.ACA_RELEASE_API_ID }}
           ACA_RELEASE_WORKER_ID: ${{ secrets.ACA_RELEASE_WORKER_ID }}
           ACA_RELEASE_KEEPALIVE_ID: ${{ secrets.ACA_RELEASE_KEEPALIVE_ID }}

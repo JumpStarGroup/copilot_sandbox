@@ -20,6 +20,7 @@ from urllib.parse import urlencode, urlsplit
 from release_gate import (
     API, ATTEMPT, ENVIRONMENT, HEAD, NUMBER, REPO, SHA, VERSION, WORKFLOW,
     Candidate, ReleaseError, ancestor, approval, candidate, exchange, github, run_identity, summary,
+    main as verify_candidate,
 )
 
 
@@ -32,7 +33,7 @@ BACKGROUND = {"worker", "keepalive"}
 KEY = "release-checkpoint"
 DIGEST = re.compile(r"sha256:[a-f0-9]{64}")
 TARGET_FIELDS = {"github_environment_id", "client", "tenant", "oidc_subject", "environment",
-                 "registry", "job", "apps", "mysql_host"}
+                 "registry", "job", "log_workspace", "apps", "mysql_host"}
 RELEASE_CONFIG_KEYS = {
     "github_environment_id": "ACA_RELEASE_GITHUB_ENVIRONMENT_ID",
     "client": "ACA_RELEASE_AZURE_CLIENT_ID",
@@ -41,6 +42,7 @@ RELEASE_CONFIG_KEYS = {
     "environment": "ACA_RELEASE_ACA_ENVIRONMENT_ID",
     "registry": "ACA_RELEASE_REGISTRY_ID",
     "job": "ACA_RELEASE_MIGRATION_JOB_ID",
+    "log_workspace": "ACA_RELEASE_LOG_WORKSPACE_ID",
     "api": "ACA_RELEASE_API_ID",
     "worker": "ACA_RELEASE_WORKER_ID",
     "keepalive": "ACA_RELEASE_KEEPALIVE_ID",
@@ -129,6 +131,14 @@ def resource(value, provider, kind):
     return match
 
 
+def assert_no_caller_release_secrets(source=None, *, extra=()):
+    source = os.environ if source is None else source
+    names = (name for field, name in RELEASE_CONFIG_KEYS.items() if field != "github_environment_id")
+    for name in (*names, *extra):
+        if source.get(name):
+            raise ReleaseError(f"caller_secret_not_environment_scoped_{name}")
+
+
 def release_target_from_environment(source=None):
     source = os.environ if source is None else source
     values = {}
@@ -141,7 +151,7 @@ def release_target_from_environment(source=None):
         values[field] = value
     if not NUMBER.fullmatch(values["github_environment_id"]):
         raise ReleaseError(f"release_config_invalid_{RELEASE_CONFIG_KEYS['github_environment_id']}")
-    for field in ("client", "tenant"):
+    for field in ("client", "tenant", "log_workspace"):
         if not re.fullmatch(GUID, values[field], re.I):
             raise ReleaseError(f"release_config_invalid_{RELEASE_CONFIG_KEYS[field]}")
     if (len(values["oidc_subject"]) > 2048 or any(ord(char) < 32 for char in values["oidc_subject"])):
@@ -169,6 +179,7 @@ def release_target_from_environment(source=None):
         "environment": values["environment"],
         "registry": values["registry"],
         "job": values["job"],
+        "log_workspace": values["log_workspace"].lower(),
         "apps": {name: values[name] for name in APPS},
         "mysql_host": values["mysql_host"],
     }
@@ -263,7 +274,7 @@ class Azure:
                 for value, provider, kind in all_resources)
                 or len({value.lower() for value in self.apps.values()}) != len(APPS)
                 or not re.fullmatch(r"[a-z0-9-]+\.mysql\.database\.azure\.com", target["mysql_host"])
-                or not all(re.fullmatch(GUID, target[k]) for k in ("client", "tenant"))):
+                or not all(re.fullmatch(GUID, target[k]) for k in ("client", "tenant", "log_workspace"))):
             raise ReleaseError("invalid_target_resource")
         self.registry_host = self.registry.rsplit("/", 1)[-1].lower() + ".azurecr.io"
 
@@ -514,11 +525,16 @@ class Azure:
     def job_result(self, name, correlation, action):
         job = self.job.rsplit("/", 1)[1]
         query = ("ContainerAppConsoleLogs | where TimeGenerated > ago(2h) "
+                 f"| where _ResourceId =~ '{self.env}' "
                  f"| where JobName == '{job}' and ContainerName == 'migration' "
                  f"and ContainerGroupName startswith '{name}-' "
                  "| where Log startswith 'ACA_RELEASE ' | project Message=Log | take 2")
-        body = json.loads(exchange(LOGS + "/v1" + self.env + "/query", token=self.token(LOGS_AUDIENCE),
-                                   method="POST", payload={"query": query})[2])
+        url = f"{LOGS}/v1/workspaces/{self.target['log_workspace']}/query"
+        status, _, data = exchange(url, token=self.token(LOGS_AUDIENCE), method="POST",
+                                   codes=(200, 403), payload={"query": query})
+        if status == 403:
+            raise ReleaseError("migration_log_workspace_access_denied")
+        body = json.loads(data)
         if "error" in body or len(body["tables"]) != 1:
             raise ReleaseError("migration_evidence_unknown")
         rows = body["tables"][0]["rows"]
@@ -840,13 +856,16 @@ class Publish:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("prepare", "deploy"))
+    parser.add_argument("command", choices=("candidate", "prepare", "deploy"))
     parser.add_argument("--candidate-dir", default="candidate")
     parser.add_argument("--manifest", type=Path, default=Path("aca-release-images.json"))
     args = parser.parse_args()
     phase = args.command
     publish = None
     try:
+        if args.command == "candidate":
+            assert_no_caller_release_secrets()
+            return verify_candidate()
         selected, plan = candidate()
         if (selected.sha != os.environ["APPROVAL_CANDIDATE_SHA"]
                 or plan.notes_hash != os.environ["APPROVAL_NOTES_HASH"]):

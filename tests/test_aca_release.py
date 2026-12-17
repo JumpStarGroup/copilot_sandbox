@@ -44,6 +44,7 @@ def configure_release_environment(monkeypatch, target):
         "ACA_RELEASE_ACA_ENVIRONMENT_ID": target["environment"],
         "ACA_RELEASE_REGISTRY_ID": target["registry"],
         "ACA_RELEASE_MIGRATION_JOB_ID": target["job"],
+        "ACA_RELEASE_LOG_WORKSPACE_ID": target["log_workspace"],
         "ACA_RELEASE_API_ID": target["apps"]["api"],
         "ACA_RELEASE_WORKER_ID": target["apps"]["worker"],
         "ACA_RELEASE_KEEPALIVE_ID": target["apps"]["keepalive"],
@@ -54,37 +55,19 @@ def configure_release_environment(monkeypatch, target):
         monkeypatch.setenv(key, str(value))
 
 
-def test_trusted_workflow_maps_all_split_values_only_to_both_release_steps():
-    workflow = (ROOT / ".github" / "workflows" / "aca-release-trusted.yml").read_text(encoding="utf-8")
-    candidate_job = workflow.split("  publish:", 1)[0]
-    assert "ACA_RELEASE_" not in candidate_job
-    expected = {
-        "ACA_RELEASE_GITHUB_ENVIRONMENT_ID": "vars",
-        "ACA_RELEASE_AZURE_CLIENT_ID": "secrets",
-        "ACA_RELEASE_AZURE_TENANT_ID": "secrets",
-        "ACA_RELEASE_OIDC_SUBJECT": "secrets",
-        "ACA_RELEASE_ACA_ENVIRONMENT_ID": "secrets",
-        "ACA_RELEASE_REGISTRY_ID": "secrets",
-        "ACA_RELEASE_MIGRATION_JOB_ID": "secrets",
-        "ACA_RELEASE_API_ID": "secrets",
-        "ACA_RELEASE_WORKER_ID": "secrets",
-        "ACA_RELEASE_KEEPALIVE_ID": "secrets",
-        "ACA_RELEASE_WEB_ID": "secrets",
-        "ACA_RELEASE_MYSQL_HOST": "secrets",
-    }
-    for key, source in expected.items():
-        expression = f"{key}: ${{{{ {source}.{key} }}}}"
-        assert workflow.count(expression) == 2
-    assert "ACA_RELEASE_TARGET:" not in workflow
-
-
-def test_bootstrap_caller_passes_all_environment_secret_names_without_fallback_values(release_modules):
+@pytest.mark.parametrize(("caller_file", "trusted_file", "job", "extra", "mapping_count"), (
+    ("aca-release.yml.example", "aca-release-trusted.yml", "publish", (), 3),
+    ("aca-release-bootstrap.yml.example", "aca-bootstrap-trusted.yml", "prepare",
+     ("ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID",), 4),
+))
+def test_callers_pass_environment_secret_names_to_protected_steps_and_unscoped_guard(
+        release_modules, caller_file, trusted_file, job, extra, mapping_count):
     release, _ = release_modules
     workflows = ROOT / ".github" / "workflows"
-    caller = (workflows / "aca-release-bootstrap.yml.example").read_text(encoding="utf-8")
-    trusted = (workflows / "aca-bootstrap-trusted.yml").read_text(encoding="utf-8")
-    names = set(release.RELEASE_CONFIG_KEYS.values()) - {"ACA_RELEASE_GITHUB_ENVIRONMENT_ID"}
-    names.add("ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID")
+    caller = (workflows / caller_file).read_text(encoding="utf-8")
+    trusted = (workflows / trusted_file).read_text(encoding="utf-8")
+    variable = "ACA_RELEASE_GITHUB_ENVIRONMENT_ID"
+    names = set(release.RELEASE_CONFIG_KEYS.values()).union(extra) - {variable}
 
     caller_secrets = caller.partition("    secrets:\n")[2].partition("    permissions:\n")[0]
     assert set(caller_secrets.splitlines()) == {
@@ -94,28 +77,40 @@ def test_bootstrap_caller_passes_all_environment_secret_names_without_fallback_v
     assert set(zip(declarations[::2], declarations[1::2], strict=True)) == {
         (f"      {name}:", "        required: true") for name in names
     }
-    candidate_step = trusted.partition("      - name: Verify Release, Tag, main and CI\n")[2].partition(
-        "\n  prepare:\n")[0]
+    candidate_job, protected = trusted.split(f"\n  {job}:\n", 1)
+    assert "\n    environment:" not in candidate_job
+    entry = "aca_bootstrap" if extra else "aca_release"
+    assert f"run: python3 trusted/scripts/azure/{entry}.py candidate" in candidate_job
+    assert variable not in candidate_job
+    assert protected.count(f"{variable}: ${{{{ vars.{variable} }}}}") == mapping_count - 1
+    assert "ACA_RELEASE_TARGET:" not in trusted
     for name in names:
-        assert trusted.count(f"{name}: ${{{{ secrets.{name} }}}}") == 4
-        assert f"{name}: ${{{{ secrets.{name} }}}}" in candidate_step
-    assert "assert_no_caller_release_secrets()" in (
-        ROOT / "scripts" / "azure" / "aca_bootstrap.py"
-    ).read_text(encoding="utf-8")
+        expression = f"{name}: ${{{{ secrets.{name} }}}}"
+        assert candidate_job.count(expression) == 1
+        assert protected.count(expression) == mapping_count - 1
 
 
-def test_bootstrap_caller_scope_rejects_each_non_environment_value(bootstrap_module):
-    bootstrap = bootstrap_module
-    names = set(bootstrap.release.RELEASE_CONFIG_KEYS.values()) - {"ACA_RELEASE_GITHUB_ENVIRONMENT_ID"}
-    names.add("ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID")
-    bootstrap.assert_no_caller_release_secrets({})
-    bootstrap.assert_no_caller_release_secrets({name: "" for name in names})
+def test_caller_scope_rejects_each_non_environment_value(release_modules):
+    release, _ = release_modules
+    extra = ("ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID",)
+    names = set(release.RELEASE_CONFIG_KEYS.values()).union(extra) - {"ACA_RELEASE_GITHUB_ENVIRONMENT_ID"}
+    release.assert_no_caller_release_secrets({}, extra=extra)
+    release.assert_no_caller_release_secrets({name: "" for name in names}, extra=extra)
     for name in names:
-        with pytest.raises(bootstrap.ReleaseError, match=f"^caller_secret_not_environment_scoped_{name}$") as error:
-            bootstrap.assert_no_caller_release_secrets({name: "synthetic-caller-value"})
+        with pytest.raises(release.ReleaseError, match=f"^caller_secret_not_environment_scoped_{name}$") as error:
+            release.assert_no_caller_release_secrets({name: "synthetic-caller-value"}, extra=extra)
         assert "synthetic-caller-value" not in str(error.value)
-    with pytest.raises(bootstrap.ReleaseError, match="caller_secret_not_environment_scoped"):
-        bootstrap.assert_no_caller_release_secrets({"ACA_RELEASE_AZURE_CLIENT_ID": " "})
+    with pytest.raises(release.ReleaseError, match="caller_secret_not_environment_scoped"):
+        release.assert_no_caller_release_secrets({"ACA_RELEASE_AZURE_CLIENT_ID": " "}, extra=extra)
+
+
+def test_daily_candidate_blocks_workspace_secret_fallback_before_verifying_release(release_modules, monkeypatch):
+    aca, _ = release_modules
+    monkeypatch.setattr(aca.sys, "argv", ["aca_release.py", "candidate"])
+    monkeypatch.setattr(aca, "verify_candidate", lambda: pytest.fail("Candidate must be blocked before release checks"))
+    monkeypatch.setenv("ACA_RELEASE_LOG_WORKSPACE_ID", "synthetic-caller-value")
+    with pytest.raises(SystemExit, match="caller_secret_not_environment_scoped_ACA_RELEASE_LOG_WORKSPACE_ID"):
+        aca.main()
 
 
 def test_bootstrap_candidate_rejects_caller_secret_before_release_check(bootstrap_module, monkeypatch):
@@ -316,6 +311,7 @@ def release_target(release_modules, monkeypatch):
         "github_environment_id": 30, "client": tenant, "tenant": tenant, "oidc_subject": "synthetic",
         "environment": f"{scope}/Microsoft.App/managedEnvironments/release",
         "registry": f"{scope}/Microsoft.ContainerRegistry/registries/testrelease",
+        "log_workspace": "a0000000-0000-0000-0000-000000000002",
         "job": f"{scope}/Microsoft.App/jobs/migration", "mysql_host": "example.mysql.database.azure.com",
         "apps": {name: f"{scope}/Microsoft.App/containerApps/test-{name}" for name in aca.APPS},
     }
@@ -393,6 +389,7 @@ def test_split_environment_configuration_reconstructs_existing_target(release_mo
     ("ACA_RELEASE_GITHUB_ENVIRONMENT_ID", "not-a-number", "release_config_invalid"),
     ("ACA_RELEASE_AZURE_CLIENT_ID", "not-a-guid", "release_config_invalid"),
     ("ACA_RELEASE_REGISTRY_ID", "synthetic-invalid-value", "release_config_invalid"),
+    ("ACA_RELEASE_LOG_WORKSPACE_ID", "synthetic-not-a-workspace-guid", "release_config_invalid"),
     ("ACA_RELEASE_MYSQL_HOST", "synthetic-invalid-value", "release_config_invalid"),
     ("ACA_RELEASE_OIDC_SUBJECT", "synthetic\ninvalid", "release_config_invalid"),
 ))
@@ -412,7 +409,8 @@ def test_split_environment_configuration_rejects_missing_or_invalid_values_witho
 @pytest.mark.parametrize("key", (
     "ACA_RELEASE_GITHUB_ENVIRONMENT_ID", "ACA_RELEASE_AZURE_CLIENT_ID", "ACA_RELEASE_AZURE_TENANT_ID",
     "ACA_RELEASE_OIDC_SUBJECT", "ACA_RELEASE_ACA_ENVIRONMENT_ID", "ACA_RELEASE_REGISTRY_ID",
-    "ACA_RELEASE_MIGRATION_JOB_ID", "ACA_RELEASE_API_ID", "ACA_RELEASE_WORKER_ID", "ACA_RELEASE_KEEPALIVE_ID",
+    "ACA_RELEASE_MIGRATION_JOB_ID", "ACA_RELEASE_LOG_WORKSPACE_ID",
+    "ACA_RELEASE_API_ID", "ACA_RELEASE_WORKER_ID", "ACA_RELEASE_KEEPALIVE_ID",
     "ACA_RELEASE_WEB_ID", "ACA_RELEASE_MYSQL_HOST",
 ))
 def test_each_split_environment_value_is_required(release_modules, release_target, monkeypatch, key):
@@ -1124,7 +1122,7 @@ def test_bootstrap_second_stage_rechecks_first_approval_for_current_attempt(
     assert environments == ["aca-test-bootstrap", "aca-test"]
 
 
-@pytest.mark.parametrize("changed", ("candidate", "target", "notes", "run", "fingerprints", "base"))
+@pytest.mark.parametrize("changed", ("candidate", "target", "workspace", "notes", "run", "fingerprints", "base"))
 def test_bootstrap_manifest_rejects_candidate_target_notes_or_baseline_drift(
         bootstrap_module, bootstrap_target, monkeypatch, changed):
     bootstrap = bootstrap_module
@@ -1142,6 +1140,8 @@ def test_bootstrap_manifest_rejects_candidate_target_notes_or_baseline_drift(
     }
     if changed == "candidate":
         document["candidate"]["sha"] = "f" * 40
+    elif changed == "workspace":
+        az.target["log_workspace"] = "b0000000-0000-0000-0000-000000000003"
     elif changed == "fingerprints":
         document["fingerprints"]["api"] = "unknown"
     elif changed == "base":
@@ -1297,11 +1297,12 @@ def test_bootstrap_stops_old_processes_before_database_work_and_never_replays_un
             assert "bootstrap" not in events and "upgrade" not in events
 
 
-def test_job_result_uses_supported_log_analytics_audience_with_azure_endpoint(release_modules, monkeypatch):
+@pytest.mark.parametrize("scenario", ("receipt", "pending_ingestion", "denied", "duplicate", "wrong_execution"))
+def test_job_result_uses_only_the_configured_workspace_and_requires_matching_evidence(
+        release_modules, release_target, monkeypatch, scenario):
     aca, _ = release_modules
-    az = aca.Azure.__new__(aca.Azure)
-    az.job = "/jobs/migration"
-    az.env = "/subscriptions/test/environment"
+    target, *_ = release_target
+    az = aca.Azure(target)
     result = {"action": "preflight", "correlation": "42-1-preflight",
               "source": "0004_pat_credential", "target": "0009_keepalive_rules",
               "result": "legacy_snapshot_unfenced"}
@@ -1309,13 +1310,30 @@ def test_job_result_uses_supported_log_analytics_audience_with_azure_endpoint(re
     az.token = lambda audience: audiences.append(audience) or "test-token"
 
     def exchange(url, **kwargs):
-        assert url == "https://api.loganalytics.azure.com/v1/subscriptions/test/environment/query"
+        assert url == f"https://api.loganalytics.azure.com/v1/workspaces/{target['log_workspace']}/query"
         assert kwargs["token"] == "test-token"
-        assert "JobName == 'migration'" in kwargs["payload"]["query"]
-        return 200, {}, json.dumps({"tables": [{"rows": [["ACA_RELEASE " + json.dumps(result)]]}]}).encode()
+        assert kwargs["method"] == "POST"
+        query = kwargs["payload"]["query"]
+        assert all(clause in query for clause in (
+            f"_ResourceId =~ '{target['environment']}'", "JobName == 'migration'", "ContainerName == 'migration'",
+            "ContainerGroupName startswith 'execution-'",
+        ))
+        if scenario == "denied":
+            return 403, {}, b'{"error":{"code":"InsufficientAccessError"}}'
+        returned = result | {"correlation": "41-1-preflight"} if scenario == "wrong_execution" else result
+        row = ["ACA_RELEASE " + json.dumps(returned)]
+        rows = [] if scenario == "pending_ingestion" else [row, row] if scenario == "duplicate" else [row]
+        return 200, {}, json.dumps({"tables": [{"rows": rows}]}).encode()
 
     monkeypatch.setattr(aca, "exchange", exchange)
-    assert az.job_result("execution", result["correlation"], "preflight") == result
+    errors = {"denied": "migration_log_workspace_access_denied", "duplicate": "migration_evidence_conflict",
+              "wrong_execution": "migration_evidence_invalid"}
+    if scenario in errors:
+        with pytest.raises(aca.ReleaseError, match=f"^{errors[scenario]}$"):
+            az.job_result("execution", result["correlation"], "preflight")
+    else:
+        assert az.job_result("execution", result["correlation"], "preflight") == (
+            None if scenario == "pending_ingestion" else result)
     assert audiences == ["https://api.loganalytics.io"]
 
 
