@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import tarfile
 import zipfile
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -58,7 +59,7 @@ def configure_release_environment(monkeypatch, target):
 @pytest.mark.parametrize(("caller_file", "trusted_file", "job", "extra", "mapping_count"), (
     ("aca-release.yml.example", "aca-release-trusted.yml", "publish", (), 3),
     ("aca-release-bootstrap.yml.example", "aca-bootstrap-trusted.yml", "prepare",
-     ("ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID",), 4),
+     ("ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID",), 3),
 ))
 def test_callers_pass_environment_secret_names_to_protected_steps_and_unscoped_guard(
         release_modules, caller_file, trusted_file, job, extra, mapping_count):
@@ -137,16 +138,443 @@ def test_bootstrap_evidence_failure_reports_phase_without_payload(bootstrap_modu
     assert "synthetic-private-payload" not in str(error.value) + summary
 
 
-def test_bootstrap_accepts_only_the_new_first_release(bootstrap_module, monkeypatch):
+def test_bootstrap_accepts_only_the_fixed_recovery_release(bootstrap_module, monkeypatch):
     bootstrap = bootstrap_module
     from release_gate import cutover
-    plan = cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
-    selected = bootstrap.release.Candidate("v0.1.3", "a" * 40, "21")
+    from datetime import timedelta
+
+    def window_plan(start, end):
+        recovery_notes = notes(bootstrap.SOURCE, bootstrap.TARGET).replace(
+            "Window: 2026-01-01T09:00:00Z to 2099-01-01T10:00:00Z",
+            f"Window: {start.strftime('%Y-%m-%dT%H:%M:%SZ')} to {end.strftime('%Y-%m-%dT%H:%M:%SZ')}")
+        return cutover(recovery_notes)
+
+    start, end = bootstrap.AUTHORIZED_WINDOW
+    plan = window_plan(start, end)
+    selected = bootstrap.release.Candidate(bootstrap.RECOVERY_TAG, "a" * 40, "21")
     monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, plan))
     assert bootstrap.check_candidate() == (selected, plan)
-    monkeypatch.setattr(bootstrap, "candidate", lambda: (replace(selected, tag="v0.1.2"), plan))
+    monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, window_plan(start, end + timedelta(seconds=1))))
     with pytest.raises(bootstrap.ReleaseError, match="not_the_approved_bootstrap_release"):
         bootstrap.check_candidate()
+    monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, window_plan(start - timedelta(seconds=1), end)))
+    with pytest.raises(bootstrap.ReleaseError, match="not_the_approved_bootstrap_release"):
+        bootstrap.check_candidate()
+    monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, window_plan(
+        start + timedelta(minutes=5), end - timedelta(minutes=1))))
+    assert bootstrap.check_candidate()[0] == selected
+    monkeypatch.setattr(bootstrap, "candidate", lambda: (replace(selected, tag=bootstrap.FIRST_TAG), plan))
+    with pytest.raises(bootstrap.ReleaseError, match="not_the_approved_bootstrap_release"):
+        bootstrap.check_candidate()
+    monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))))
+    with pytest.raises(bootstrap.ReleaseError, match="not_the_approved_bootstrap_release"):
+        bootstrap.check_candidate()
+
+
+def test_recovery_target_fingerprint_uses_old_projection_without_weakening_new_binding(bootstrap_module):
+    bootstrap = bootstrap_module
+    target = {"github_environment_id": 1, "oidc_subject": "subject", "client": "client",
+              "log_workspace": "workspace", "registry": "registry"}
+    legacy = bootstrap.target_fingerprint(target, "identity", legacy=True)
+    target["log_workspace"] = "different-workspace"
+    assert bootstrap.target_fingerprint(target, "identity", legacy=True) == legacy
+    assert bootstrap.target_fingerprint(target, "identity") != legacy
+
+
+@pytest.mark.parametrize("changed", ("candidate", "target", "run", "original", "workspace", "valid"))
+def test_recovery_manifest_binds_new_attempt_original_inspect_and_current_target(
+        bootstrap_module, bootstrap_target, monkeypatch, changed):
+    bootstrap = bootstrap_module
+    az, *_ = bootstrap_target
+    original_candidate = bootstrap.release.Candidate(bootstrap.FIRST_TAG, bootstrap.ORIGINAL_SHA, "10")
+    original = bootstrap.release.Checkpoint(
+        "inspect", original_candidate, bootstrap.ORIGINAL_RUN, bootstrap.ORIGINAL_ATTEMPT,
+        bootstrap.ORIGINAL_ATTEMPT, manifest_digest="sha256:" + "d" * 64)
+    selected = bootstrap.release.Candidate(bootstrap.RECOVERY_TAG, "a" * 40, "21")
+    document = {
+        "protocol": 1, "candidate": asdict(selected), "run": "42", "attempt": "2",
+        "notes": "b" * 64, "target": bootstrap.target_fingerprint(az.target, az.identity),
+        "original": {
+            "checkpoint": original.encode(), "candidate": asdict(original_candidate),
+            "run": bootstrap.ORIGINAL_RUN, "attempt": bootstrap.ORIGINAL_ATTEMPT, "release_id": "10",
+            "trusted_sha": bootstrap.ORIGINAL_TRUSTED_SHA, "artifact_id": "11",
+            "artifact_digest": original.manifest_digest, "notes": "c" * 64,
+        },
+        "digests": {"backend": "sha256:" + "e" * 64, "web": "sha256:" + "f" * 64},
+        "base": dict.fromkeys(bootstrap.OLD_APPS, "sha256:" + "1" * 64),
+        "fingerprints": dict.fromkeys(bootstrap.OLD_APPS, "2" * 64), "build_context": "3" * 64,
+    }
+    if changed == "candidate":
+        document["candidate"]["sha"] = "4" * 40
+    elif changed == "target":
+        document["target"] = "4" * 64
+    elif changed == "run":
+        document["run"] = "43"
+    elif changed == "original":
+        document["original"]["checkpoint"] = "tampered"
+    elif changed == "workspace":
+        az.target["log_workspace"] = "b0000000-0000-0000-0000-000000000003"
+
+    monkeypatch.setattr(bootstrap.release, "download_document", lambda *args, **kwargs: document)
+    if changed == "valid":
+        assert bootstrap.read_recovery_manifest(
+            az, original, selected, run="42", attempt="2", notes_hash="b" * 64,
+            expected_id="12", expected_digest="sha256:" + "4" * 64) == document
+    else:
+        with pytest.raises(bootstrap.ReleaseError, match="bootstrap_recovery_manifest_mismatch"):
+            bootstrap.read_recovery_manifest(
+                az, original, selected, run="42", attempt="2", notes_hash="b" * 64,
+                expected_id="12", expected_digest="sha256:" + "4" * 64)
+
+
+def test_build_context_archive_manifest_ignores_timestamps_but_binds_content_and_mode(
+        release_modules, monkeypatch, tmp_path):
+    release, _ = release_modules
+
+    def archive(content, mode=0o644, mtime=1):
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w") as tar:
+            data = content.encode()
+            info = tarfile.TarInfo("backend/module.py")
+            info.size, info.mode, info.mtime = len(data), mode, mtime
+            tar.addfile(info, io.BytesIO(data))
+        return stream.getvalue()
+
+    current = {"bytes": archive("same")}
+
+    def executable(args, **kwargs):
+        return b"a" * 40 if args[-2:] == ["rev-parse", "HEAD"] else current["bytes"]
+
+    monkeypatch.setattr(release, "executable", executable)
+    first = release.archive_manifest(str(tmp_path), "a" * 40)
+    current["bytes"] = archive("same", mtime=9999)
+    assert release.archive_manifest(str(tmp_path), "a" * 40) == first
+    current["bytes"] = archive("changed", mtime=9999)
+    assert release.archive_manifest(str(tmp_path), "a" * 40) != first
+    current["bytes"] = archive("same", mode=0o755)
+    assert release.archive_manifest(str(tmp_path), "a" * 40) != first
+
+
+def test_bootstrap_recovery_checkpoint_preserves_original_and_unrelated_tags(
+        bootstrap_module, release_target, monkeypatch):
+    bootstrap = bootstrap_module
+    monkeypatch.setenv("APPROVAL_CANDIDATE_SHA", "a" * 40)
+    target, records, *_ = release_target
+    tag_path = target["apps"]["web"] + "/providers/Microsoft.Resources/tags/default"
+    original = bootstrap.release.Checkpoint(
+        "inspect", bootstrap.release.Candidate(bootstrap.FIRST_TAG, bootstrap.ORIGINAL_SHA, "10"),
+        bootstrap.ORIGINAL_RUN, bootstrap.ORIGINAL_ATTEMPT, bootstrap.ORIGINAL_ATTEMPT,
+        manifest_digest="sha256:" + "d" * 64)
+    records[tag_path]["properties"]["tags"] = {"bootstrap-checkpoint": original.encode(), "keep": "value"}
+    az = bootstrap.BootstrapAzure.__new__(bootstrap.BootstrapAzure)
+    az.apps = {"web": target["apps"]["web"]}
+    az.tags = lambda: dict(records[tag_path]["properties"]["tags"])
+
+    def arm(path, version, *, method, payload):
+        assert path == tag_path and method == "PATCH"
+        records[tag_path]["properties"]["tags"].update(payload["properties"]["tags"])
+
+    az.arm = arm
+    current = bootstrap.release.Checkpoint(
+        "inspect", bootstrap.release.Candidate(bootstrap.RECOVERY_TAG, "a" * 40, "21"),
+        "42", "1", "1", manifest_digest="sha256:" + "e" * 64)
+    az.record_recovery(original, None, current)
+    assert records[tag_path]["properties"]["tags"]["bootstrap-checkpoint"] == original.encode()
+    assert records[tag_path]["properties"]["tags"]["keep"] == "value"
+    assert bootstrap.RECOVERY_KEY in records[tag_path]["properties"]["tags"]
+    with pytest.raises(bootstrap.ReleaseError, match="bootstrap_recovery_transition_rejected"):
+        az.record_recovery(original, current, current)
+
+
+def test_bootstrap_recovery_checkpoint_refuses_changed_original_without_writing(
+        bootstrap_module, release_target):
+    bootstrap = bootstrap_module
+    target, records, writes, *_ = release_target
+    tag_path = target["apps"]["web"] + "/providers/Microsoft.Resources/tags/default"
+    original = bootstrap.release.Checkpoint(
+        "inspect", bootstrap.release.Candidate(bootstrap.FIRST_TAG, bootstrap.ORIGINAL_SHA, "10"),
+        bootstrap.ORIGINAL_RUN, bootstrap.ORIGINAL_ATTEMPT, bootstrap.ORIGINAL_ATTEMPT,
+        manifest_digest="sha256:" + "d" * 64)
+    records[tag_path]["properties"]["tags"] = {"bootstrap-checkpoint": "changed"}
+    az = bootstrap.BootstrapAzure.__new__(bootstrap.BootstrapAzure)
+    az.apps = {"web": target["apps"]["web"]}
+    az.tags = lambda: dict(records[tag_path]["properties"]["tags"])
+    az.arm = lambda *args, **kwargs: writes.append((args, kwargs))
+    current = replace(original, stage="preflight")
+    with pytest.raises(bootstrap.ReleaseError, match="bootstrap_recovery_checkpoint_conflict"):
+        az.record_recovery(original, None, current)
+    assert not writes
+
+
+def test_bootstrap_recovery_final_watermark_preserves_original_and_unrelated_tags(
+        bootstrap_module, release_target):
+    bootstrap = bootstrap_module
+    gate = bootstrap.release
+    target, records, *_ = release_target
+    tag_path = target["apps"]["web"] + "/providers/Microsoft.Resources/tags/default"
+    original = gate.Checkpoint(
+        "inspect", gate.Candidate(bootstrap.FIRST_TAG, bootstrap.ORIGINAL_SHA, "10"),
+        bootstrap.ORIGINAL_RUN, bootstrap.ORIGINAL_ATTEMPT, bootstrap.ORIGINAL_ATTEMPT,
+        manifest_digest="sha256:" + "d" * 64)
+    selected = gate.Candidate(bootstrap.RECOVERY_TAG, "a" * 40, "21")
+    previous = gate.Checkpoint("verify", selected, "42", "1", "1", manifest_digest="sha256:" + "e" * 64)
+    recovered = replace(previous, stage="verified", manifest_digest=None,
+                        digests=("sha256:" + "f" * 64, "sha256:" + "1" * 64))
+    daily = gate.Checkpoint("closed", selected, "42", "1", "1")
+    records[tag_path]["properties"]["tags"] = {
+        bootstrap.KEY: original.encode(), bootstrap.RECOVERY_KEY: previous.encode(), "keep": "value",
+    }
+    az = bootstrap.BootstrapAzure.__new__(bootstrap.BootstrapAzure)
+    az.apps = {"web": target["apps"]["web"]}
+    az.tags = lambda: dict(records[tag_path]["properties"]["tags"])
+    az.arm = lambda path, version, *, method, payload: records[tag_path]["properties"]["tags"].update(
+        payload["properties"]["tags"])
+    az.finish_recovery(original, previous, recovered, daily)
+    tags = records[tag_path]["properties"]["tags"]
+    assert gate.Checkpoint.parse(tags[bootstrap.KEY]) == original
+    assert gate.Checkpoint.parse(tags[bootstrap.RECOVERY_KEY]) == recovered
+    assert gate.Checkpoint.parse(tags[gate.KEY]) == daily
+    assert tags["keep"] == "value"
+
+
+@pytest.mark.parametrize(("phase", "budget"), (("prepare", 50 * 60), ("complete", 85 * 60)))
+def test_recovery_requires_full_job_window_before_cloud_reads(bootstrap_module, monkeypatch, phase, budget):
+    from datetime import datetime, timedelta, timezone
+    from release_gate import Cutover
+
+    bootstrap = bootstrap_module
+    now = datetime.now(timezone.utc)
+    plan = Cutover("maintenance", bootstrap.SOURCE, bootstrap.TARGET, "a" * 64,
+                   (now, now + timedelta(seconds=budget - 1)))
+    az = type("NoCloudRead", (), {"bootstrap_checkpoint": lambda self: pytest.fail("cloud read before budget")})()
+    with pytest.raises(bootstrap.ReleaseError, match="maintenance_window_budget_insufficient"):
+        if phase == "prepare":
+            bootstrap.recovery_prepare(az, None, plan, "42", "1", "", "")
+        else:
+            bootstrap.recovery_complete(az, None, plan, "42", "1", "", "")
+
+
+@pytest.mark.parametrize(("changed", "error"), (
+    ("valid", None),
+    ("workflow", "bootstrap_original_workflow_mismatch"),
+    ("current_workflow", "bootstrap_original_workflow_mismatch"),
+    ("current_attempt", "bootstrap_original_attempt_history_changed"),
+    ("current_state", "bootstrap_original_run_mismatch"),
+    ("tag", "bootstrap_original_tag_mismatch"),
+))
+def test_original_release_evidence_is_pinned_to_the_single_failed_attempt(
+        bootstrap_module, monkeypatch, changed, error):
+    bootstrap = bootstrap_module
+    gate = bootstrap.release
+    selected = gate.Candidate(bootstrap.FIRST_TAG, bootstrap.ORIGINAL_SHA, "10")
+    checkpoint = gate.Checkpoint(
+        "inspect", selected, bootstrap.ORIGINAL_RUN, bootstrap.ORIGINAL_ATTEMPT,
+        bootstrap.ORIGINAL_ATTEMPT, manifest_digest="sha256:" + "d" * 64)
+    run = {
+        "id": int(bootstrap.ORIGINAL_RUN), "run_attempt": 1, "event": "release",
+        "status": "completed", "conclusion": "failure", "head_sha": bootstrap.ORIGINAL_SHA,
+        "created_at": "2026-12-17T10:00:00Z", "updated_at": "2026-12-17T10:10:00Z",
+        "referenced_workflows": [{
+            "path": bootstrap.WORKFLOW + "@" + bootstrap.ORIGINAL_TRUSTED_SHA,
+            "sha": bootstrap.ORIGINAL_TRUSTED_SHA,
+        }],
+    }
+    current_run = run | {"updated_at": "2026-12-17T10:09:59Z",
+                         "referenced_workflows": [run["referenced_workflows"][0].copy()]}
+    release_record = {
+        "id": 10, "tag_name": bootstrap.FIRST_TAG, "draft": False, "prerelease": False,
+        "immutable": True, "published_at": "2026-12-01T10:00:00Z",
+        "body": notes(bootstrap.SOURCE, bootstrap.TARGET),
+    }
+    tag = {"object": {"type": "commit", "sha": bootstrap.ORIGINAL_SHA}}
+    if changed == "workflow":
+        run["referenced_workflows"][0]["sha"] = "e" * 40
+    elif changed == "current_workflow":
+        current_run["referenced_workflows"][0]["sha"] = "e" * 40
+    elif changed == "current_attempt":
+        current_run["run_attempt"] = 2
+    elif changed == "current_state":
+        current_run["status"] = "in_progress"
+    elif changed == "tag":
+        tag["object"]["sha"] = "e" * 40
+    responses = {
+        f"/actions/runs/{bootstrap.ORIGINAL_RUN}/attempts/{bootstrap.ORIGINAL_ATTEMPT}": run,
+        f"/actions/runs/{bootstrap.ORIGINAL_RUN}": current_run,
+        f"/releases/tags/{bootstrap.FIRST_TAG}": release_record,
+        f"/git/ref/tags/{bootstrap.FIRST_TAG}": tag,
+    }
+    monkeypatch.setattr(gate, "github", lambda path: responses[path])
+    if error is None:
+        original_run, plan = bootstrap.original_release_evidence(None, checkpoint)
+        assert original_run == run
+        assert (plan.source, plan.target) == (bootstrap.SOURCE, bootstrap.TARGET)
+    else:
+        with pytest.raises(gate.ReleaseError, match=error):
+            bootstrap.original_release_evidence(None, checkpoint)
+
+
+@pytest.mark.parametrize("changed", ("valid", "args", "environment"))
+def test_original_preflight_requires_exact_execution_and_historical_receipt(
+        bootstrap_module, monkeypatch, changed):
+    bootstrap = bootstrap_module
+    gate = bootstrap.release
+    az = bootstrap.BootstrapAzure.__new__(bootstrap.BootstrapAzure)
+    az.job = "/subscriptions/test/resourceGroups/test/providers/Microsoft.App/jobs/migration"
+    az.registry_host = "test.azurecr.io"
+    az.target = {"mysql_host": "mysql.example.azure.com"}
+    az.job_template = lambda: {}
+    image = gate.image_ref(az.registry_host, "api", "sha256:" + "a" * 64)
+    correlation = f"{bootstrap.ORIGINAL_RUN}-{bootstrap.ORIGINAL_ATTEMPT}-preflight"
+    container = {
+        "name": "migration", "image": image, "command": ["python", "-m", "backend.cloud_release"],
+        "args": ["preflight", correlation, bootstrap.ORIGINAL_SHA],
+        "env": [
+            {"name": "DATABASE_URL", "secretRef": gate.MIGRATION_SECRET},
+            {"name": "DATABASE_TLS_REQUIRED", "value": "true"},
+            {"name": "MYSQL_HOST", "value": az.target["mysql_host"]},
+        ],
+    }
+    if changed == "args":
+        container["args"][0] = "upgrade"
+    elif changed == "environment":
+        container["env"][-1]["value"] = "other.mysql.database.azure.com"
+    az.arm = lambda path: {"value": [{
+        "id": az.job + "/executions/execution-1",
+        "properties": {"status": "Succeeded", "template": {"containers": [container]}},
+    }]}
+    results = []
+    az.job_result = lambda *args, **kwargs: results.append((args, kwargs)) or {
+        "action": "preflight", "correlation": correlation, "source": bootstrap.SOURCE,
+        "target": bootstrap.TARGET, "result": "legacy_snapshot_unfenced",
+    }
+    run = {"created_at": "2026-12-17T10:00:00Z", "updated_at": "2026-12-17T10:10:00Z"}
+    document = {"digests": {"backend": "sha256:" + "a" * 64}}
+    if changed == "valid":
+        assert bootstrap.verify_original_preflight(az, run, document) == az.job + "/executions/execution-1"
+        assert results[0][1]["interval"] == ("2026-12-17T09:50:00Z", "2026-12-17T10:20:00Z")
+    else:
+        with pytest.raises(gate.ReleaseError):
+            bootstrap.verify_original_preflight(az, run, document)
+        assert not results
+
+
+@pytest.mark.parametrize("history", ("exact", "extra_succeeded", "extra_failed", "wrong_id", "missing",
+                                     "duplicate", "next_page", "early_extra", "late_extra",
+                                     "preflight_unknown", "wrong_receipt", "app_restarted"))
+def test_recovery_only_fences_with_two_verified_preflight_execution_ids(bootstrap_module, monkeypatch, history):
+    bootstrap = bootstrap_module
+    gate = bootstrap.release
+    selected = gate.Candidate(bootstrap.RECOVERY_TAG, "a" * 40, "21")
+    original = gate.Checkpoint(
+        "inspect", gate.Candidate(bootstrap.FIRST_TAG, bootstrap.ORIGINAL_SHA, "10"), bootstrap.ORIGINAL_RUN,
+        bootstrap.ORIGINAL_ATTEMPT, bootstrap.ORIGINAL_ATTEMPT, manifest_digest="sha256:" + "d" * 64)
+    plan = bootstrap.cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
+    digests = {role: "sha256:" + digit * 64 for role, digit in (("backend", "b"), ("web", "c"))}
+    old_document = {"digests": digests, "base": {}, "fingerprints": {}, "notes": plan.notes_hash}
+    recovery_document = old_document | {"build_context": hashlib.sha256(b"{}").hexdigest(), "original": {
+        "release_id": "10", "artifact_id": "5", "artifact_digest": original.manifest_digest, "notes": plan.notes_hash,
+    }}
+    az = bootstrap.BootstrapAzure.__new__(bootstrap.BootstrapAzure)
+    az.target = {"mysql_host": "example.mysql.database.azure.com"}
+    az.job = "/jobs/migration"
+    az.registry_host = "example.azurecr.io"
+    original_id = az.job + "/executions/original-preflight"
+    fresh_id = az.job + "/executions/fresh-preflight"
+    extra_id = az.job + "/executions/other-run"
+    executions = [{"id": original_id, "properties": {"status": "Succeeded"}}]
+    checkpoints, actions = [], []
+    paginated = False
+
+    class FenceReached(Exception):
+        pass
+
+    def record_recovery(old, previous, current):
+        assert old == original
+        checkpoints.append(current.stage)
+        if (history, current.stage) in {("early_extra", "preflight"), ("late_extra", "fence")}:
+            executions.append({"id": extra_id, "properties": {"status": "Succeeded"}})
+        return current
+
+    def arm(path, *, method="GET", payload=None):
+        if (path, method) == (az.job + "/executions", "GET"):
+            return {"value": executions} | ({"nextLink": "next-page"} if paginated else {})
+        if (path, method) == (fresh_id, "GET"):
+            return next(item for item in executions if item["id"] == fresh_id)
+        assert (path, method) == (az.job + "/start", "POST")
+        action, correlation, sha = payload["containers"][0]["args"]
+        actions.append(action)
+        assert (correlation, sha) == (f"42-1-{action}", selected.sha)
+        if action == "bootstrap":
+            raise FenceReached
+        assert action == "preflight"
+        executions.insert(0, {"id": fresh_id, "properties": {"status": "Succeeded", "template": payload}})
+        return {"id": fresh_id, "name": "fresh-preflight"}
+
+    def job_result(name, correlation, action):
+        nonlocal paginated
+        assert (name, correlation, action) == ("fresh-preflight", "42-1-preflight", "preflight")
+        if history in {"extra_succeeded", "extra_failed"}:
+            executions.append({"id": extra_id, "properties": {"status": history.split("_")[1].title()}})
+        elif history == "wrong_id":
+            executions[0] = {"id": extra_id, "properties": {"status": "Succeeded"}}
+        elif history == "missing":
+            executions.pop()
+        elif history == "duplicate":
+            executions[0] = executions[1]
+        elif history == "next_page":
+            paginated = True
+        elif history == "preflight_unknown":
+            raise gate.ReleaseError("migration_outcome_unknown")
+        return {"action": action, "correlation": correlation, "source": bootstrap.SOURCE,
+                "target": bootstrap.TARGET,
+                "result": "unexpected" if history == "wrong_receipt" else "legacy_snapshot_unfenced"}
+
+    az.arm, az.job_result, az.record_recovery = arm, job_result, record_recovery
+    az.tags = lambda: {bootstrap.KEY: original.encode()}
+    az.stopped_legacy = lambda name: history != "app_restarted" or not actions
+    az.assert_shell = lambda *args, **kwargs: None
+    az.job_template = lambda: {"resources": {"cpu": 0.25, "memory": "0.5Gi"}}
+    for module, name, value in (
+        (bootstrap, "original_release_evidence", ({}, None)),
+        (bootstrap, "original_artifact", ({"id": 5}, old_document)),
+        (bootstrap, "read_recovery_manifest", recovery_document),
+        (bootstrap, "check_original_apps", None),
+        (bootstrap, "verify_original_preflight", original_id),
+        (gate, "archive_manifest", {}),
+        (gate, "registry", ("example", az.registry_host)),
+        (gate, "images", digests),
+    ):
+        monkeypatch.setattr(module, name, lambda *args, _value=value, **kwargs: _value)
+    monkeypatch.setenv("TRUSTED_ARTIFACT_ID", "6")
+    monkeypatch.setenv("TRUSTED_ARTIFACT_DIGEST", "e" * 64)
+
+    if history == "exact":
+        with pytest.raises(FenceReached):
+            bootstrap.recovery_complete(az, selected, plan, "42", "1", "", "")
+        assert checkpoints == ["inspect", "preflight", "fence"]
+        assert actions == ["preflight", "bootstrap"]
+    else:
+        error = {"preflight_unknown": "migration_outcome_unknown", "wrong_receipt": "bootstrap_preflight_result_mismatch",
+                 "app_restarted": "legacy_processes_restarted"}.get(history, "migration_execution_history_changed")
+        with pytest.raises(gate.ReleaseError, match=error):
+            bootstrap.recovery_complete(az, selected, plan, "42", "1", "", "")
+        assert checkpoints == (["inspect", "preflight", "fence"] if history == "late_extra" else ["inspect", "preflight"])
+        assert actions == ([] if history == "early_extra" else ["preflight"])
+
+
+def test_recovery_workflow_has_readonly_first_gate_and_requires_uploaded_evidence():
+    workflow = (ROOT / ".github" / "workflows" / "aca-bootstrap-trusted.yml").read_text(encoding="utf-8")
+    prepare = workflow.partition("\n  prepare:\n")[2].partition("\n  complete:\n")[0]
+    complete = workflow.partition("\n  complete:\n")[2]
+    assert "environment: aca-test" in prepare
+    assert "recovery-prepare" in prepare and "actions/upload-artifact@" in prepare
+    assert "aca-bootstrap-recovery-${{ github.run_attempt }}" in prepare
+    assert "az acr build" not in prepare and " run seal" not in prepare
+    assert "needs: [candidate, prepare]" in complete
+    assert "environment: aca-test-bootstrap" in complete
+    assert "TRUSTED_ARTIFACT_ID: ${{ needs.prepare.outputs.artifact_id }}" in complete
+    assert "TRUSTED_ARTIFACT_DIGEST: ${{ needs.prepare.outputs.artifact_digest }}" in complete
+    assert "recovery-complete" in complete
 
 
 @pytest.mark.parametrize("scenario, error", (
@@ -1068,7 +1496,7 @@ def test_bootstrap_configuration_preserves_secrets_identity_network_and_other_ap
         assert env["DATABASE_TLS_REQUIRED"]["value"] == "true"
 
 
-@pytest.mark.parametrize("phase", ("prepare", "seal", "complete"))
+@pytest.mark.parametrize("phase", ("prepare", "seal", "complete", "recovery-prepare", "recovery-complete"))
 def test_bootstrap_has_no_azure_access_before_independent_approval(
         bootstrap_module, release_target, monkeypatch, phase):
     bootstrap = bootstrap_module
@@ -1092,8 +1520,9 @@ def test_bootstrap_has_no_azure_access_before_independent_approval(
         bootstrap.main()
 
 
+@pytest.mark.parametrize("command", ("complete", "recovery-complete"))
 def test_bootstrap_second_stage_rechecks_first_approval_for_current_attempt(
-        bootstrap_module, release_target, monkeypatch):
+        bootstrap_module, release_target, monkeypatch, command):
     bootstrap = bootstrap_module
     target, *_ = release_target
     configure_release_environment(monkeypatch, target)
@@ -1105,7 +1534,7 @@ def test_bootstrap_second_stage_rechecks_first_approval_for_current_attempt(
     monkeypatch.setenv("APPROVAL_CANDIDATE_SHA", selected.sha)
     monkeypatch.setenv("APPROVAL_NOTES_HASH", plan.notes_hash)
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
-    monkeypatch.setattr("sys.argv", ["aca_bootstrap", "complete"])
+    monkeypatch.setattr("sys.argv", ["aca_bootstrap", command])
     monkeypatch.setattr(bootstrap.release, "github", lambda path: {"id": 31})
     environments = []
 
@@ -1314,6 +1743,7 @@ def test_job_result_uses_only_the_configured_workspace_and_requires_matching_evi
         assert kwargs["token"] == "test-token"
         assert kwargs["method"] == "POST"
         query = kwargs["payload"]["query"]
+        assert "TimeGenerated between (datetime(2026-12-17T10:00:00Z) .. datetime(2026-12-17T11:00:00Z))" in query
         assert all(clause in query for clause in (
             f"_ResourceId =~ '{target['environment']}'", "JobName == 'migration'", "ContainerName == 'migration'",
             "ContainerGroupName startswith 'execution-'",
@@ -1330,9 +1760,11 @@ def test_job_result_uses_only_the_configured_workspace_and_requires_matching_evi
               "wrong_execution": "migration_evidence_invalid"}
     if scenario in errors:
         with pytest.raises(aca.ReleaseError, match=f"^{errors[scenario]}$"):
-            az.job_result("execution", result["correlation"], "preflight")
+            az.job_result("execution", result["correlation"], "preflight",
+                          interval=("2026-12-17T10:00:00Z", "2026-12-17T11:00:00Z"))
     else:
-        assert az.job_result("execution", result["correlation"], "preflight") == (
+        assert az.job_result("execution", result["correlation"], "preflight",
+                             interval=("2026-12-17T10:00:00Z", "2026-12-17T11:00:00Z")) == (
             None if scenario == "pending_ingestion" else result)
     assert audiences == ["https://api.loganalytics.io"]
 

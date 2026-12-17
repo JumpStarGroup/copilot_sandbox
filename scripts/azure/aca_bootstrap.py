@@ -6,35 +6,75 @@ import json
 import os
 import re
 from dataclasses import asdict, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import aca_release as release
-from release_gate import NUMBER, REPO, ReleaseError, approval, candidate, output, run_identity, summary
+from release_gate import NUMBER, REPO, ReleaseError, approval, candidate, cutover, output, run_identity, summary
 
 
 WORKFLOW = f"{REPO}/.github/workflows/aca-bootstrap-trusted.yml"
 COMPLETE_ENVIRONMENT = "aca-test-bootstrap"
 KEY = "bootstrap-checkpoint"
+RECOVERY_KEY = "bootstrap-recovery-checkpoint"
 MANIFEST = "aca-bootstrap-images.json"
+RECOVERY_MANIFEST = "aca-bootstrap-recovery.json"
 OLD_APPS = ("api", "worker", "web")
 FIRST_TAG = "v0.1.3"
+RECOVERY_TAG = "v0.1.4"
+AUTHORIZED_WINDOW = (
+    datetime(2026, 12, 17, 11, 44, 13, tzinfo=timezone.utc),
+    datetime(2026, 12, 17, 16, 0, 0, tzinfo=timezone.utc),
+)
+PREPARE_BUDGET_SECONDS = 50 * 60
+COMPLETE_BUDGET_SECONDS = 85 * 60
 SOURCE = "0004_pat_credential"
 TARGET = "0009_keepalive_rules"
+ORIGINAL_RUN = "49961704500"
+ORIGINAL_ATTEMPT = "1"
+ORIGINAL_SHA = "d25acbad8e5725cf33b1c6820a4c4d691e19abb3"
+ORIGINAL_TRUSTED_SHA = "b2cb0e73c30c0362acd56450114e497209f2c62f"
 SHELL_COMMAND = ["python", "-c", "import time; time.sleep(3600)"]
 AZURE_SETTINGS = (
     "AZURE_AUTH_MODE", "AZURE_SUBSCRIPTION_ID", "AZURE_RESOURCE_GROUP", "AZURE_SANDBOX_GROUP",
     "AZURE_REGION", "AZURE_SANDBOX_API_VERSION",
 )
+RECOVERY_TRANSITIONS = {
+    "inspect": {"preflight"},
+    "preflight": {"fence"},
+    "fence": {"upgrade"},
+    "upgrade": {"update-api"},
+    "update-api": {"start-api", "update-worker"},
+    "start-api": {"update-worker"},
+    "update-worker": {"start-worker", "update-keepalive"},
+    "start-worker": {"update-keepalive"},
+    "update-keepalive": {"start-keepalive", "update-web"},
+    "start-keepalive": {"update-web"},
+    "update-web": {"start-web", "reopen"},
+    "start-web": {"reopen"},
+    "reopen": {"verify"},
+}
 
 
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def target_fingerprint(target, identity):
-    return fingerprint({key: value for key, value in target.items()
-                        if key not in {"github_environment_id", "oidc_subject"}} | {"keepalive_identity": identity})
+def target_fingerprint(target, identity, *, legacy=False):
+    excluded = {"github_environment_id", "oidc_subject"}
+    if legacy:
+        excluded.add("log_workspace")
+    return fingerprint({key: value for key, value in target.items() if key not in excluded}
+                       | {"keepalive_identity": identity})
+
+
+def assert_tag_capacity(tags, additional):
+    keys = {key.casefold() for key in tags}
+    if len(keys) != len(tags) or any(key.casefold() in keys for key in additional):
+        raise ReleaseError("bootstrap_tag_collision")
+    if len(tags) + len(additional) > 50:
+        raise ReleaseError("bootstrap_tag_capacity_exceeded")
 
 
 def configuration(record):
@@ -95,6 +135,67 @@ class BootstrapAzure(release.Azure):
     def bootstrap_checkpoint(self):
         value = self.tags().get(KEY)
         return release.Checkpoint.parse(value) if value is not None else None
+
+    def recovery_checkpoint(self):
+        value = self.tags().get(RECOVERY_KEY)
+        return release.Checkpoint.parse(value) if value is not None else None
+
+    def record_recovery(self, original, previous, current):
+        tags = self.tags()
+        if (tags.get(KEY) != original.encode()
+                or tags.get(RECOVERY_KEY) != (previous.encode() if previous else None)
+                or release.KEY in {key.casefold() for key in tags}):
+            raise ReleaseError("bootstrap_recovery_checkpoint_conflict")
+        run, attempt = run_identity()
+        if (current.selected.tag != RECOVERY_TAG or current.run != run or current.attempt != attempt
+                or current.manifest_attempt != attempt
+                or current.selected.sha != os.environ["APPROVAL_CANDIDATE_SHA"]
+                or not current.manifest_digest or not release.DIGEST.fullmatch(current.manifest_digest)):
+            raise ReleaseError("bootstrap_recovery_checkpoint_identity_mismatch")
+        if previous is None:
+            if current.stage != "inspect":
+                raise ReleaseError("bootstrap_recovery_transition_rejected")
+        elif (current.stage not in RECOVERY_TRANSITIONS.get(previous.stage, set())
+              or (current.selected, current.run, current.manifest_attempt, current.manifest_digest)
+              != (previous.selected, previous.run, previous.manifest_attempt, previous.manifest_digest)):
+            raise ReleaseError("bootstrap_recovery_transition_rejected")
+        if previous is None:
+            assert_tag_capacity(tags, (RECOVERY_KEY,))
+        preserved = {key: value for key, value in tags.items() if key != RECOVERY_KEY}
+        self.arm(self.apps["web"] + "/providers/Microsoft.Resources/tags/default", "2021-04-01",
+                 method="PATCH", payload={"operation": "Merge",
+                                          "properties": {"tags": {RECOVERY_KEY: current.encode()}}})
+        actual = self.tags()
+        if (actual.get(KEY) != original.encode() or actual.get(RECOVERY_KEY) != current.encode()
+                or release.KEY in {key.casefold() for key in actual}
+                or {key: value for key, value in actual.items() if key != RECOVERY_KEY} != preserved):
+            raise ReleaseError("bootstrap_recovery_checkpoint_unknown")
+        return current
+
+    def finish_recovery(self, original, previous, recovered, daily):
+        tags = self.tags()
+        if (tags.get(KEY) != original.encode() or tags.get(RECOVERY_KEY) != previous.encode()
+                or release.KEY in {key.casefold() for key in tags}):
+            raise ReleaseError("bootstrap_recovery_final_checkpoint_conflict")
+        if (previous.stage != "verify" or recovered.stage != "verified" or daily.stage != "closed"
+                or (recovered.selected, recovered.run, recovered.manifest_attempt)
+                != (previous.selected, previous.run, previous.manifest_attempt)
+                or (daily.selected, daily.run, daily.manifest_attempt, daily.attempt)
+                != (recovered.selected, recovered.run, recovered.manifest_attempt, recovered.attempt)
+                or recovered.manifest_digest is not None or recovered.digests is None or len(recovered.digests) != 2
+                or daily.manifest_digest is not None or daily.digests is not None):
+            raise ReleaseError("bootstrap_recovery_final_state_invalid")
+        assert_tag_capacity(tags, (release.KEY,))
+        preserved = {key: value for key, value in tags.items() if key not in {RECOVERY_KEY, release.KEY}}
+        self.arm(self.apps["web"] + "/providers/Microsoft.Resources/tags/default", "2021-04-01",
+                 method="PATCH", payload={"operation": "Merge", "properties": {"tags": {
+                     RECOVERY_KEY: recovered.encode(), release.KEY: daily.encode()}}})
+        actual = self.tags()
+        if (actual.get(KEY) != original.encode() or actual.get(RECOVERY_KEY) != recovered.encode()
+                or actual.get(release.KEY) != daily.encode()
+                or {key: value for key, value in actual.items() if key not in {RECOVERY_KEY, release.KEY}}
+                != preserved):
+            raise ReleaseError("bootstrap_recovery_final_checkpoint_unknown")
 
     def record_bootstrap(self, previous, current):
         if self.bootstrap_checkpoint() != previous:
@@ -195,7 +296,7 @@ class BootstrapAzure(release.Azure):
         self.stop_legacy("keepalive")
         self.assert_shell(image, require_secret=False)
 
-    def assert_shell(self, image, *, require_secret):
+    def assert_shell(self, image, *, require_secret, expected_run=None):
         record = self.checked("keepalive", self.apps["keepalive"])
         props = record["properties"]
         config, template = props["configuration"], props["template"]
@@ -208,7 +309,8 @@ class BootstrapAzure(release.Azure):
                 or container.get("volumeMounts") or template.get("volumes")
                 or config.get("ingress") is not None or config["activeRevisionsMode"] != "Single"
                 or template["scale"].get("minReplicas") != 0 or template["scale"].get("maxReplicas") != 1
-                or template["scale"].get("rules") or record.get("tags", {}).get("bootstrap-run") != run_identity()[0]
+                or template["scale"].get("rules")
+                or record.get("tags", {}).get("bootstrap-run") != (expected_run or run_identity()[0])
                 or len(registries) != 1 or registries[0]["server"] != self.registry_host
                 or registries[0].get("identity", "").lower() != self.identity.lower()
                 or registries[0].get("username") or registries[0].get("passwordSecretRef")
@@ -296,13 +398,342 @@ def read_manifest(az, checkpoint, *, expected_id=None, expected_digest=None):
 
 def check_original_apps(az, document):
     for name in OLD_APPS:
-        if configuration(az.legacy_app(name)) != document["fingerprints"][name]:
+        record = az.legacy_app(name)
+        if (configuration(record) != document["fingerprints"][name]
+                or release.checked_digest(release.single(record["properties"]["template"])["image"])
+                != document["base"][name]):
             raise ReleaseError(f"{name}_legacy_configuration_changed")
+
+
+def original_release_evidence(az, checkpoint):
+    expected = release.Checkpoint("inspect", release.Candidate(FIRST_TAG, ORIGINAL_SHA, checkpoint.selected.release_id),
+                                  ORIGINAL_RUN, ORIGINAL_ATTEMPT, ORIGINAL_ATTEMPT,
+                                  manifest_digest=checkpoint.manifest_digest)
+    if (checkpoint != expected or not checkpoint.manifest_digest
+            or not release.DIGEST.fullmatch(checkpoint.manifest_digest)):
+        raise ReleaseError("bootstrap_original_checkpoint_mismatch")
+
+    run_path = f"/actions/runs/{ORIGINAL_RUN}"
+    run = release.github(f"{run_path}/attempts/{ORIGINAL_ATTEMPT}")
+    current_run = release.github(run_path)
+    if str(current_run.get("run_attempt")) != ORIGINAL_ATTEMPT:
+        raise ReleaseError("bootstrap_original_attempt_history_changed")
+    for record in (run, current_run):
+        if (str(record.get("id")) != ORIGINAL_RUN or str(record.get("run_attempt")) != ORIGINAL_ATTEMPT
+                or record.get("event") != "release" or record.get("status") != "completed"
+                or record.get("conclusion") != "failure" or record.get("head_sha") != ORIGINAL_SHA):
+            raise ReleaseError("bootstrap_original_run_mismatch")
+        workflows = record.get("referenced_workflows", [])
+        if len(workflows) != 1:
+            raise ReleaseError("bootstrap_original_workflow_mismatch")
+        path, _, ref = workflows[0].get("path", "").partition("@")
+        if (path.casefold() != WORKFLOW.casefold() or workflows[0].get("sha") != ORIGINAL_TRUSTED_SHA
+                or (ref or workflows[0].get("ref")) != ORIGINAL_TRUSTED_SHA):
+            raise ReleaseError("bootstrap_original_workflow_mismatch")
+
+    record = release.github(f"/releases/tags/{quote(FIRST_TAG, safe='')}")
+    if (str(record.get("id")) != checkpoint.selected.release_id or record.get("tag_name") != FIRST_TAG
+            or record.get("draft") is not False or record.get("prerelease") is not False
+            or record.get("immutable") is not True or not record.get("published_at")):
+        raise ReleaseError("bootstrap_original_release_mismatch")
+    ref = release.github(f"/git/ref/tags/{quote(FIRST_TAG, safe='')}")["object"]
+    for _ in range(8):
+        if ref["type"] != "tag":
+            break
+        if not release.SHA.fullmatch(ref["sha"]):
+            raise ReleaseError("bootstrap_original_tag_invalid")
+        ref = release.github(f"/git/tags/{ref['sha']}")["object"]
+    if ref.get("type") != "commit" or ref.get("sha") != ORIGINAL_SHA:
+        raise ReleaseError("bootstrap_original_tag_mismatch")
+
+    plan = cutover(record.get("body") or "")
+    if (plan.mode, plan.source, plan.target) != ("maintenance", SOURCE, TARGET):
+        raise ReleaseError("bootstrap_original_release_notes_mismatch")
+    return run, plan
+
+
+def original_artifact(az, checkpoint, old_plan):
+    name = f"aca-bootstrap-images-{ORIGINAL_ATTEMPT}"
+    listing = release.github(f"/actions/runs/{ORIGINAL_RUN}/artifacts?name={name}")["artifacts"]
+    if len(listing) != 1 or listing[0].get("expired") is not False or listing[0].get("name") != name:
+        raise ReleaseError("bootstrap_original_artifact_missing")
+    artifact = listing[0]
+    if (not NUMBER.fullmatch(str(artifact.get("id")))
+            or artifact.get("digest") != checkpoint.manifest_digest):
+        raise ReleaseError("bootstrap_original_artifact_mismatch")
+    document = release.download_document(
+        ORIGINAL_RUN, name, MANIFEST, expected_digest=checkpoint.manifest_digest,
+        expected_id=str(artifact["id"]),
+    )
+    if (set(document) != {"protocol", "candidate", "run", "attempt", "digests", "base", "fingerprints",
+                          "target", "notes"}
+            or document.get("protocol") != 1
+            or document.get("candidate") != asdict(checkpoint.selected)
+            or (document.get("run"), document.get("attempt")) != (ORIGINAL_RUN, ORIGINAL_ATTEMPT)
+            or document.get("target") != target_fingerprint(az.target, az.identity, legacy=True)
+            or document.get("notes") != old_plan.notes_hash
+            or set(document.get("base", {})) != set(OLD_APPS)
+            or set(document.get("fingerprints", {})) != set(OLD_APPS)
+            or set(document.get("digests", {})) != {"backend", "web"}
+            or not all(release.DIGEST.fullmatch(value) for value in
+                       [*document["base"].values(), *document["digests"].values()])
+            or not all(re.fullmatch(r"[a-f0-9]{64}", value) for value in document["fingerprints"].values())):
+        raise ReleaseError("bootstrap_original_manifest_mismatch")
+    return artifact, document
+
+
+def verify_original_preflight(az, original_run, document):
+    az.job_template()
+    executions = az.arm(az.job + "/executions")
+    items = executions.get("value")
+    if (executions.get("nextLink") or not isinstance(items, list) or len(items) != 1):
+        raise ReleaseError("bootstrap_original_execution_history_incomplete")
+    execution = items[0]
+    execution_id = execution.get("id", "")
+    name = execution_id.rsplit("/", 1)[-1]
+    if (not re.fullmatch(r"[a-z0-9-]{1,95}", name)
+            or execution_id.lower() != f"{az.job}/executions/{name}".lower()
+            or execution.get("properties", {}).get("status") != "Succeeded"):
+        raise ReleaseError("bootstrap_original_preflight_not_successful")
+    props = execution["properties"]
+    container = release.single(props["template"])
+    correlation = f"{ORIGINAL_RUN}-{ORIGINAL_ATTEMPT}-preflight"
+    expected_image = release.image_ref(az.registry_host, "api", document["digests"]["backend"])
+    if (container.get("name") != "migration" or container.get("image") != expected_image
+            or container.get("command") != ["python", "-m", "backend.cloud_release"]
+            or container.get("args") != ["preflight", correlation, ORIGINAL_SHA]
+            or container.get("env") != [
+                {"name": "DATABASE_URL", "secretRef": release.MIGRATION_SECRET},
+                {"name": "DATABASE_TLS_REQUIRED", "value": "true"},
+                {"name": "MYSQL_HOST", "value": az.target["mysql_host"]},
+            ]):
+        raise ReleaseError("bootstrap_original_preflight_execution_mismatch")
+
+    def instant(value, delta):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc) + delta
+        return parsed.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    interval = (instant(original_run["created_at"], timedelta(minutes=-10)),
+                instant(original_run["updated_at"], timedelta(minutes=10)))
+    result = az.job_result(name, correlation, "preflight", interval=interval)
+    if result != {"action": "preflight", "correlation": correlation, "source": SOURCE,
+                  "target": TARGET, "result": "legacy_snapshot_unfenced"}:
+        raise ReleaseError("bootstrap_original_preflight_evidence_mismatch")
+    return execution_id
+
+
+def recovery_prepare(az, selected, plan, run, attempt, candidate_dir, original_dir):
+    plan.check_window(PREPARE_BUDGET_SECONDS)
+    original = az.bootstrap_checkpoint()
+    if original is None:
+        raise ReleaseError("bootstrap_original_checkpoint_missing")
+    original_run, old_plan = original_release_evidence(az, original)
+    artifact, document = original_artifact(az, original, old_plan)
+    if selected.sha == ORIGINAL_SHA:
+        raise ReleaseError("bootstrap_recovery_candidate_is_original")
+    if (az.recovery_checkpoint() is not None
+            or release.KEY in {key.casefold() for key in az.tags()}):
+        raise ReleaseError("bootstrap_recovery_state_already_exists")
+    assert_tag_capacity(az.tags(), (RECOVERY_KEY, release.KEY))
+
+    check_original_apps(az, document)
+    for name in (*OLD_APPS, "keepalive"):
+        if not az.stopped_legacy(name):
+            raise ReleaseError("bootstrap_application_not_stopped")
+    az.assert_shell(release.image_ref(
+        az.registry_host, "keepalive", document["digests"]["backend"]),
+        require_secret=True, expected_run=ORIGINAL_RUN)
+    verify_original_preflight(az, original_run, document)
+
+    old_context = release.archive_manifest(original_dir, ORIGINAL_SHA)
+    new_context = release.archive_manifest(candidate_dir, selected.sha)
+    if old_context != new_context:
+        raise ReleaseError("bootstrap_recovery_build_context_changed")
+    _, host = release.registry(az)
+    verified_digests = release.images(
+        az, host, selected, run, attempt, candidate_dir, prior=document["digests"])
+    if verified_digests != document["digests"]:
+        raise ReleaseError("bootstrap_recovery_image_digest_mismatch")
+
+    recovery = {
+        "protocol": 1,
+        "candidate": asdict(selected),
+        "run": run,
+        "attempt": attempt,
+        "notes": plan.notes_hash,
+        "target": target_fingerprint(az.target, az.identity),
+        "original": {
+            "checkpoint": original.encode(),
+            "candidate": asdict(original.selected),
+            "run": original.run,
+            "attempt": original.attempt,
+            "release_id": original.selected.release_id,
+            "trusted_sha": ORIGINAL_TRUSTED_SHA,
+            "artifact_id": str(artifact["id"]),
+            "artifact_digest": original.manifest_digest,
+            "notes": document["notes"],
+        },
+        "digests": document["digests"],
+        "base": document["base"],
+        "fingerprints": document["fingerprints"],
+        "build_context": hashlib.sha256(json.dumps(
+            old_context, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+    }
+    Path(RECOVERY_MANIFEST).write_text(
+        json.dumps(recovery, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+    summary(f"- Recovery evidence is read-only and bound to original run `{ORIGINAL_RUN}/{ORIGINAL_ATTEMPT}`. "
+            f"Original immutable digests retained; candidate source context matched. Review `approve {run}/{attempt}` "
+            "in `aca-test-bootstrap` only after independently reconciling all external writers.")
+
+
+def read_recovery_manifest(az, original, selected, *, run, attempt, notes_hash, expected_id, expected_digest):
+    document = release.download_document(
+        run, f"aca-bootstrap-recovery-{attempt}", RECOVERY_MANIFEST,
+        expected_digest=expected_digest, expected_id=expected_id,
+    )
+    expected_fields = {"protocol", "candidate", "run", "attempt", "notes", "target", "original",
+                       "digests", "base", "fingerprints", "build_context"}
+    original_fields = {"checkpoint", "candidate", "run", "attempt", "release_id", "trusted_sha",
+                       "artifact_id", "artifact_digest", "notes"}
+    if (set(document) != expected_fields or document.get("protocol") != 1
+            or document.get("run") != run or document.get("attempt") != attempt
+            or document.get("candidate") != asdict(selected)
+            or document.get("notes") != notes_hash or document.get("target") != target_fingerprint(az.target, az.identity)
+            or not isinstance(document.get("original"), dict)
+            or set(document["original"]) != original_fields
+            or document["original"].get("checkpoint") != original.encode()
+            or document["original"].get("candidate") != asdict(original.selected)
+            or (document["original"].get("run"), document["original"].get("attempt"))
+            != (ORIGINAL_RUN, ORIGINAL_ATTEMPT)
+            or document["original"].get("trusted_sha") != ORIGINAL_TRUSTED_SHA
+            or document["original"].get("artifact_digest") != original.manifest_digest
+            or not NUMBER.fullmatch(document["original"].get("artifact_id", ""))
+            or not re.fullmatch(r"[a-f0-9]{64}", document["original"].get("notes", ""))
+            or set(document.get("digests", {})) != {"backend", "web"}
+            or not all(release.DIGEST.fullmatch(value) for value in
+                       [*document["digests"].values(), *document.get("base", {}).values()])
+            or set(document.get("base", {})) != set(OLD_APPS)
+            or set(document.get("fingerprints", {})) != set(OLD_APPS)
+            or not all(re.fullmatch(r"[a-f0-9]{64}", value) for value in document["fingerprints"].values())
+            or not re.fullmatch(r"[a-f0-9]{64}", document.get("build_context", ""))):
+        raise ReleaseError("bootstrap_recovery_manifest_mismatch")
+    return document
+
+
+def recovery_complete(az, selected, plan, run, attempt, candidate_dir, original_dir):
+    plan.check_window(COMPLETE_BUDGET_SECONDS)
+    original = az.bootstrap_checkpoint()
+    if original is None:
+        raise ReleaseError("bootstrap_original_checkpoint_missing")
+    original_run, old_plan = original_release_evidence(az, original)
+    old_artifact, old_document = original_artifact(az, original, old_plan)
+
+    artifact_id = os.environ["TRUSTED_ARTIFACT_ID"]
+    artifact_digest = "sha256:" + os.environ["TRUSTED_ARTIFACT_DIGEST"].removeprefix("sha256:")
+    if not NUMBER.fullmatch(artifact_id) or not release.DIGEST.fullmatch(artifact_digest):
+        raise ReleaseError("bootstrap_recovery_artifact_identity_missing")
+    recovery_document = read_recovery_manifest(
+        az, original, selected, run=run, attempt=attempt, notes_hash=plan.notes_hash,
+        expected_id=artifact_id, expected_digest=artifact_digest)
+    original_summary = recovery_document["original"]
+    if (original_summary["release_id"] != original.selected.release_id
+            or original_summary["artifact_id"] != str(old_artifact["id"])
+            or original_summary["artifact_digest"] != original.manifest_digest
+            or original_summary["notes"] != old_document["notes"]
+            or recovery_document["digests"] != old_document["digests"]
+            or recovery_document["base"] != old_document["base"]
+            or recovery_document["fingerprints"] != old_document["fingerprints"]):
+        raise ReleaseError("bootstrap_recovery_original_binding_mismatch")
+
+    tags = az.tags()
+    if (az.recovery_checkpoint() is not None or release.KEY in {key.casefold() for key in tags}):
+        raise ReleaseError("bootstrap_recovery_state_already_exists")
+    assert_tag_capacity(tags, (RECOVERY_KEY, release.KEY))
+    check_original_apps(az, old_document)
+    for name in (*OLD_APPS, "keepalive"):
+        if not az.stopped_legacy(name):
+            raise ReleaseError("bootstrap_application_not_stopped")
+    backend = release.image_ref(az.registry_host, "api", old_document["digests"]["backend"])
+    az.assert_shell(backend, require_secret=True, expected_run=ORIGINAL_RUN)
+    original_execution = verify_original_preflight(az, original_run, old_document)
+
+    original_context = release.archive_manifest(original_dir, ORIGINAL_SHA)
+    candidate_context = release.archive_manifest(candidate_dir, selected.sha)
+    context_digest = hashlib.sha256(json.dumps(
+        original_context, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if candidate_context != original_context or recovery_document["build_context"] != context_digest:
+        raise ReleaseError("bootstrap_recovery_build_context_changed")
+    _, host = release.registry(az)
+    digests = release.images(az, host, selected, run, attempt, candidate_dir, prior=old_document["digests"])
+    if digests != old_document["digests"]:
+        raise ReleaseError("bootstrap_recovery_image_digest_mismatch")
+
+    checkpoint = release.Checkpoint(
+        "inspect", selected, run, attempt, attempt, manifest_digest=artifact_digest)
+    az.record_recovery(original, None, checkpoint)
+
+    def record(stage, budget=720):
+        nonlocal checkpoint
+        plan.check_window(budget)
+        checkpoint = az.record_recovery(
+            original, checkpoint, replace(checkpoint, stage=stage, attempt=attempt))
+
+    def job(stage, action, expected_result, source="", *, expected_executions=None):
+        record(stage)
+        correlation = f"{run}-{attempt}-{action}"
+        execution_id, result = az.migration_execution(
+            backend, action, correlation, selected.sha, source, expected_executions=expected_executions)
+        expected = {"action": action, "correlation": correlation, "source": SOURCE,
+                    "target": TARGET, "result": expected_result}
+        if action != "preflight":
+            expected["gate"] = "fenced"
+        if result != expected:
+            raise ReleaseError(f"bootstrap_{action}_result_mismatch")
+        return execution_id
+
+    new_execution = job("preflight", "preflight", "legacy_snapshot_unfenced",
+                        expected_executions=(original_execution,))
+    if not all(az.stopped_legacy(name) for name in (*OLD_APPS, "keepalive")):
+        raise ReleaseError("legacy_processes_restarted")
+    preflights = (original_execution, new_execution)
+    az.assert_execution_history(preflights)
+    job("fence", "bootstrap", "bootstrap_fenced", expected_executions=preflights)
+    job("upgrade", "upgrade", "migrated", SOURCE)
+
+    client_id = az.keepalive_identity()
+    desired = {name: release.image_ref(az.registry_host, name, old_document["digests"][
+        "web" if name == "web" else "backend"]) for name in release.APPS}
+    for name in release.APPS:
+        record(f"update-{name}")
+        az.configure(name, desired[name], f"r{run}-a{attempt}", client_id)
+        if az.app_state(name) == "Stopped":
+            record(f"start-{name}")
+            az.lifecycle(name, "start")
+        release.poll(lambda: az.ready(name, desired[name], run=run), 480, f"{name}_bootstrap_not_ready")
+
+    az.assert_keepalive_config()
+    az.probes()
+    record("reopen")
+    result = az.migration(backend, "reopen", f"{run}-{attempt}-reopen", selected.sha, TARGET)
+    if (result["result"], result["source"], result["target"], result["gate"]) != (
+            "opened", TARGET, TARGET, "open"):
+        raise ReleaseError("bootstrap_reopen_not_confirmed")
+    record("verify")
+    verify(az, checkpoint, desired, plan, attempt, inspect_schema=False)
+
+    recovered = replace(checkpoint, stage="verified", manifest_digest=None,
+                        digests=(old_document["digests"]["backend"], old_document["digests"]["web"]))
+    daily = release.Checkpoint("closed", selected, run, attempt, attempt)
+    az.finish_recovery(original, checkpoint, recovered, daily)
+    summary("- One-time inspect recovery **verified**. Original v0.1.3 Release, run, manifest and checkpoint "
+            "remain unchanged; the new daily watermark reflects this recovery Release.")
 
 
 def check_candidate():
     selected, plan = candidate()
-    if selected.tag != FIRST_TAG or (plan.mode, plan.source, plan.target) != ("maintenance", SOURCE, TARGET):
+    if (selected.tag != RECOVERY_TAG or (plan.mode, plan.source, plan.target) != ("maintenance", SOURCE, TARGET)
+            or plan.window is None or plan.window[0] < AUTHORIZED_WINDOW[0]
+            or plan.window[1] > AUTHORIZED_WINDOW[1]):
         raise ReleaseError("not_the_approved_bootstrap_release")
     return selected, plan
 
@@ -389,8 +820,10 @@ def verify(az, checkpoint, desired, plan, attempt, *, inspect_schema=True):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("candidate", "prepare", "seal", "complete"))
+    parser.add_argument("command", choices=("candidate", "prepare", "seal", "complete",
+                                            "recovery-prepare", "recovery-complete"))
     parser.add_argument("--candidate-dir", default="candidate")
+    parser.add_argument("--original-dir", default="original-candidate")
     args = parser.parse_args()
     phase = "candidate"
     try:
@@ -399,26 +832,36 @@ def main():
         selected, plan = check_candidate()
         run, attempt = run_identity()
         if args.command == "candidate":
-            summary(f"### First ACA deployment\n- Version `{selected.tag}`, commit `{selected.sha}`.\n"
-                    f"- Stop-first maintenance: `{SOURCE}` → `{TARGET}`. Existing operations may be interrupted.\n"
-                    f"- For each Environment review use `approve {run}/{attempt}`.")
+            summary(f"### One-time inspect recovery\n- Version `{selected.tag}`, commit `{selected.sha}`.\n"
+                    f"- Source schema `{SOURCE}` → `{TARGET}`; verify `approve {run}/{attempt}` "
+                    "in each protected Environment.")
             output("GITHUB_OUTPUT", f"sha={selected.sha}\nnotes={plan.notes_hash}")
             return
         if (selected.sha != os.environ["APPROVAL_CANDIDATE_SHA"]
                 or plan.notes_hash != os.environ["APPROVAL_NOTES_HASH"]):
             raise ReleaseError("approved_candidate_mismatch")
-        environment = COMPLETE_ENVIRONMENT if args.command == "complete" else release.ENVIRONMENT
+        environment = (COMPLETE_ENVIRONMENT if args.command in {"complete", "recovery-complete"}
+                       else release.ENVIRONMENT)
         phase = "target_config"
         target = release.release_target_from_environment()
         phase = "approval"
         approval(run, attempt, str(target["github_environment_id"]), maintenance=True, environment=environment)
-        if args.command == "complete":
+        if args.command in {"complete", "recovery-complete"}:
             first_environment = release.github(f"/environments/{release.ENVIRONMENT}")
             approval(run, attempt, str(first_environment["id"]), maintenance=True)
         plan.check_window()
         phase = "checkpoint"
         identity = os.environ["ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID"]
         az = BootstrapAzure(target, identity, environment)
+        if args.command == "recovery-prepare":
+            phase = "recovery_prepare"
+            recovery_prepare(az, selected, plan, run, attempt, args.candidate_dir, args.original_dir)
+            return
+        if args.command == "recovery-complete":
+            phase = "recovery_complete"
+            recovery_complete(az, selected, plan, run, attempt, args.candidate_dir, args.original_dir)
+            return
+
         checkpoint = az.bootstrap_checkpoint()
         if checkpoint is not None and (checkpoint.selected != selected or checkpoint.run != run):
             raise ReleaseError("bootstrap_already_owned_or_completed")
@@ -488,14 +931,14 @@ def main():
         else:
             raise ReleaseError("bootstrap_reconciliation_required")
     except ReleaseError as error:
-        summary(f"- **First deployment blocked or unconfirmed:** `{error}`. No automatic replay or rollback; "
+        summary(f"- **Bootstrap deployment blocked or unconfirmed:** `{error}`. No automatic replay or rollback; "
                 "reconcile the checkpoint, Job and schema before retrying.")
-        raise SystemExit(f"First deployment blocked: {error}") from None
+        raise SystemExit(f"Bootstrap deployment blocked: {error}") from None
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError) as error:
         diagnostic = f"{phase}/{type(error).__name__}"
-        summary(f"- **First deployment blocked or unconfirmed:** `{diagnostic}`. "
+        summary(f"- **Bootstrap deployment blocked or unconfirmed:** `{diagnostic}`. "
                 "Reconcile the checkpoint, Job and schema before retrying.")
-        raise SystemExit(f"First deployment evidence is missing or malformed ({diagnostic}); "
+        raise SystemExit(f"Bootstrap deployment evidence is missing or malformed ({diagnostic}); "
                          "reconcile before retrying.") from None
 
 
