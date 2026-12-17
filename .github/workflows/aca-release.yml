@@ -9,21 +9,20 @@ permissions: {}
 jobs:
   aca-test:
     if: github.repository == 'JumpStarGroup/copilot_sandbox' && github.event.release.draft == false && github.event.release.prerelease == false
-    uses: JumpStarGroup/copilot_sandbox/.github/workflows/aca-bootstrap-trusted.yml@e3f7b137512932c29a3129d7d1dd73e70155d506
-    # Pass names only; the protected jobs' environments supply the values.
+    uses: JumpStarGroup/copilot_sandbox/.github/workflows/aca-bootstrap-trusted.yml@fdb77373df744159615f0395c7a353d0ade67387
     secrets:
-      ACA_RELEASE_AZURE_CLIENT_ID: ''
-      ACA_RELEASE_AZURE_TENANT_ID: ''
-      ACA_RELEASE_OIDC_SUBJECT: ''
-      ACA_RELEASE_ACA_ENVIRONMENT_ID: ''
-      ACA_RELEASE_REGISTRY_ID: ''
-      ACA_RELEASE_MIGRATION_JOB_ID: ''
-      ACA_RELEASE_API_ID: ''
-      ACA_RELEASE_WORKER_ID: ''
-      ACA_RELEASE_KEEPALIVE_ID: ''
-      ACA_RELEASE_WEB_ID: ''
-      ACA_RELEASE_MYSQL_HOST: ''
-      ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID: ''
+      ACA_RELEASE_AZURE_CLIENT_ID: ${{ secrets.ACA_RELEASE_AZURE_CLIENT_ID }}
+      ACA_RELEASE_AZURE_TENANT_ID: ${{ secrets.ACA_RELEASE_AZURE_TENANT_ID }}
+      ACA_RELEASE_OIDC_SUBJECT: ${{ secrets.ACA_RELEASE_OIDC_SUBJECT }}
+      ACA_RELEASE_ACA_ENVIRONMENT_ID: ${{ secrets.ACA_RELEASE_ACA_ENVIRONMENT_ID }}
+      ACA_RELEASE_REGISTRY_ID: ${{ secrets.ACA_RELEASE_REGISTRY_ID }}
+      ACA_RELEASE_MIGRATION_JOB_ID: ${{ secrets.ACA_RELEASE_MIGRATION_JOB_ID }}
+      ACA_RELEASE_API_ID: ${{ secrets.ACA_RELEASE_API_ID }}
+      ACA_RELEASE_WORKER_ID: ${{ secrets.ACA_RELEASE_WORKER_ID }}
+      ACA_RELEASE_KEEPALIVE_ID: ${{ secrets.ACA_RELEASE_KEEPALIVE_ID }}
+      ACA_RELEASE_WEB_ID: ${{ secrets.ACA_RELEASE_WEB_ID }}
+      ACA_RELEASE_MYSQL_HOST: ${{ secrets.ACA_RELEASE_MYSQL_HOST }}
+      ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID: ${{ secrets.ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID }}
     permissions:
       contents: read
       actions: read
