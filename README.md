@@ -326,9 +326,32 @@ schema 相同且新旧应用可短时共存时用 `Mode: rolling`，不关门、
 4. Actions 只读核验原 run、原清单、四 App 停止及零副本、keepalive 外壳、原 preflight、源码归档及原镜像 digest。在完整 Job 执行列表中准确匹配原预检；仅放行原预检前启动且现为终态的旧记录。Azure 提供结束时间时，必须验证该记录已在原预检前结束；未返回结束时间时，放行不代表已证明其结束时间。列表不完整、原预检缺失/重复或出现其他未知执行时停止。保存本次恢复 artifact 并重验；首次写入是恢复 `inspect`。执行新的 MySQL preflight，要求精确唯一回执及原、新两条成功预检；启动 preflight 和封门 Job 前分别复核历史，才封门、迁移并按 API → worker → keepalive → web 更新。仍有运行中工作或结果未知时停止；不能用预检快照代替旁路隔离。
 5. 校验目标 schema、四 App digest/revision、首页/API 健康和门禁，再读回恢复 `verified` 与新版本水位。原失败 Release 仍是失败。成功后另经授权切换日常工作流并撤销恢复专属信任；日常条件保活开启仍需单独验证和授权。
 
+### `v0.1.7/update-api` 一次性现场续接（r16 已批准）
+
+本续接只针对失败的 `v0.1.7` run `50244236678/1`、原候选 `213b5986b6fa598911130dfea4b29b642e903db8`、恢复 artifact `17204141839` 和已到达 `update-api` 的检查点。不得 Re-run `v0.1.7`、清理或覆盖原检查点、重复运行 `upgrade`、重建数据库、降级 schema 或启动旧版。此流程不增加备份步骤，沿用 Azure PaaS MySQL 的平台备份能力。
+
+实现使用独立 `bootstrap-continuation-checkpoint`，固定绑定原恢复检查点、artifact 摘要、新候选、发布说明和当前 run。通过新的正式递增 Release 的唯一标记进入：
+
+```text
+Continuation: v0.1.7/50244236678/1
+DBA verification: <非敏感、可复核的实际库核验记录>
+External writer isolation: <非敏感、可复核的隔离记录>
+Mode: maintenance
+Schema: 0004_pat_credential -> 0009_keepalive_rules
+Window: <获准的UTC起点> to <获准的UTC截止>
+```
+
+`DBA verification` 必须来自获准 DBA 的只读核验，确认目标 schema、gate 为 fenced 且 owner 精确为 `50244236678:213b5986b6fa598911130dfea4b29b642e903db8`、in-flight 为空、应用级 idle 检查通过，并核对实际迁移结构；`External writer isolation` 必须证明所有旁路写入者持续隔离。记录只含核验结论、时间与非敏感证据标识，不含业务行、凭据或连接串。Environment reviewer 必须独立审阅这些实际证据；填写非空说明字段不等于验证通过。
+
+先经受保护变更合入新受信控制版本，再用另一受保护变更把唯一 caller 固定到该受信 SHA；新 `main` CI、归档与原 v0.1.3/v0.1.7 应用构件等价、原 OCI digest、正式 Release 及本次独立 Environment 审批均须重新核验。旧失败 Release 和旧审批不复用。当前本机实现尚未因代码落盘而自动激活；在上述信任、审批、窗口及 DBA/环境条件全部满足前，不启动任何 Azure Job 或 App。
+
+入口先核验原 v0.1.7 Release、artifact、三个成功迁移 Job 的精确命令/镜像/回执、原检查点、完整执行历史和 API 已写入的 revision/config。随后只用旧 correlation `50244236678-1-inspect` 与旧候选 SHA 对目标库执行只读 `inspect`，不迁移；确认一致后才写入新的独立检查点。之后启动现有 API revision，再按 worker → keepalive → web 更新并启动。四 App 就绪后，最后以旧 owner 的固定 `50244236678-1-reopen` 核验 idle 并开门；只在确认全部成功后写入新 `verified` 与日常水位。任何状态、执行、回执或写入结果不明均停止并对账，不自动重试。
+
+续接会逐条读取 Job 执行模板的命令和参数，拒绝旧历史中已使用固定 inspect/reopen correlation 的执行；本次绑定的执行除外。旧执行模板、命令或参数无法完整读取时也会停止，必须人工对账，不能改用 Re-run。
+
 **改期和失败**：不使用 Actions 的 Re-run。前次运行已终止且通过 Actions 阶段记录、现场和审计证据证明未尝试写恢复检查点、未启动新 Job、未写 Azure/数据库时，保留原记录，确认新窗口后用同一 `C` 发布下一个未占用的正式 Tag 并重新审批；不改 `B` 或 Azure 信任。若写入已发出、存在恢复水位或结果无法排除，停止并对账，不删 tag、不盲重跑、不 `stamp`、不降级数据库或启动不兼容旧镜像。
 
-ARM 可能对没有 Secret 的应用返回 `configuration.secrets: null`；预检将其视为无 Secret，但不会放宽迁移 Job 或 keepalive Secret 要求。若摘要显示 `阶段/异常类别`，按该阶段对账，不提交原始 Azure 响应、凭据或异常详情。
+ARM 可能对没有 Secret 的应用返回 `configuration.secrets: null`，也可能对无附加端口的 ingress 返回 `additionalPortMappings: null`；检查将其分别视为无 Secret、无附加端口，不放宽迁移 Job、keepalive Secret 或附加外网端口限制。若摘要显示 `阶段/异常类别`，按该阶段对账，不提交原始 Azure 响应、凭据或异常详情。
 
 `migration_log_workspace_access_denied` 表示配置的工作区拒绝了读取回执，不等于迁移 Job 没有执行；先检查目标工作区和已有条件化角色，再对账实际 Job、检查点与库结构。查询成功但回执尚未入库时，流程仍有界等待；重复回执或归属不符会阻断。
 

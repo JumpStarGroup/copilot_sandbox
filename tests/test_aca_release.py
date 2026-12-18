@@ -79,6 +79,8 @@ def test_callers_pass_environment_secret_names_to_protected_steps_and_unscoped_g
         (f"      {name}:", "        required: true") for name in names
     }
     candidate_job, protected = trusted.split(f"\n  {job}:\n", 1)
+    if job == "recovery":
+        protected = protected.split("\n  continuation:\n", 1)[0]
     assert "\n    environment:" not in candidate_job
     entry = "aca_bootstrap" if extra else "aca_release"
     assert f"run: python3 trusted/scripts/azure/{entry}.py candidate" in candidate_job
@@ -159,10 +161,422 @@ def test_bootstrap_recovery_release_is_bound_to_published_notes(
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, plan))
     if allowed:
-        assert bootstrap.check_candidate() == (selected, plan)
+        assert bootstrap.check_candidate() == (selected, plan, "recovery")
     else:
         with pytest.raises(bootstrap.ReleaseError, match="not_the_approved_bootstrap_release|bootstrap_release_notes_changed"):
             bootstrap.check_candidate()
+
+
+@pytest.mark.parametrize(("tag", "marker", "attestations", "allowed"), (
+    ("v0.1.8", "Continuation: v0.1.7/50244236678/1",
+     "DBA verification: evidence-123\nExternal writer isolation: evidence-456", True),
+    ("v0.1.7", "Continuation: v0.1.7/50244236678/1",
+     "DBA verification: evidence-123\nExternal writer isolation: evidence-456", False),
+    ("v0.1.8", "Continuation: v0.1.6/50244236678/1",
+     "DBA verification: evidence-123\nExternal writer isolation: evidence-456", False),
+    ("v0.1.8", "Continuation: v0.1.7/50244236678/1",
+     "DBA verification: REQUIRED\nExternal writer isolation: evidence-456", False),
+    ("v0.1.8", "Continuation: v0.1.7/50244236678/1",
+     "DBA verification: evidence-123", False),
+    ("v0.1.8", "Continuation: v0.1.7/50244236678/1", "", False),
+))
+def test_bootstrap_continuation_release_requires_exact_incident_and_attestations(
+        bootstrap_module, monkeypatch, tmp_path, tag, marker, attestations, allowed):
+    bootstrap = bootstrap_module
+    from release_gate import cutover
+    body = notes(bootstrap.SOURCE, bootstrap.TARGET) + marker + "\n"
+    if attestations:
+        body += attestations + "\n"
+    plan = cutover(body)
+    selected = bootstrap.release.Candidate(tag, "a" * 40, "31")
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"release": {"body": body}}), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, plan))
+    if allowed:
+        assert bootstrap.check_candidate() == (selected, plan, "continuation")
+    else:
+        with pytest.raises(bootstrap.ReleaseError,
+                           match="not_the_approved_bootstrap_release|bootstrap_continuation_attestation_missing"):
+            bootstrap.check_candidate()
+
+
+@pytest.mark.parametrize("stage", ("start-api", "update-worker", "reopen", "verify", "verified"))
+def test_continuation_checkpoint_is_canonical_and_bounded(bootstrap_module, stage):
+    bootstrap = bootstrap_module
+    checkpoint = bootstrap.ContinuationCheckpoint(
+        stage, bootstrap.release.Candidate("v0.1.8", "a" * 40, "31"),
+        "42", "1", "b" * 64, "c" * 64)
+    encoded = checkpoint.encode()
+    assert len(encoded) <= 256
+    assert bootstrap.ContinuationCheckpoint.parse(encoded) == checkpoint
+    with pytest.raises(bootstrap.ReleaseError, match="bootstrap_continuation_checkpoint_invalid"):
+        bootstrap.ContinuationCheckpoint.parse(encoded.replace("|" + stage + "|", "|unknown|"))
+
+
+@pytest.mark.parametrize(("scenario", "error"), (
+    ("success", None), ("api_changed", "bootstrap_continuation_api_revision_changed"),
+    ("inspect_unknown", "inspect_outcome_unknown"), ("worker_update_unknown", "configure_failed"),
+    ("duplicate_after_inspect", "bootstrap_continuation_correlation_already_used"),
+))
+def test_continuation_starts_exact_api_then_updates_apps_and_never_replays_upgrade(
+        bootstrap_module, release_modules, monkeypatch, scenario, error):
+    bootstrap = bootstrap_module
+    aca, _ = release_modules
+    selected = aca.Candidate("v0.1.8", "a" * 40, "31")
+    original = aca.Checkpoint(
+        "inspect", aca.Candidate(bootstrap.FIRST_TAG, bootstrap.ORIGINAL_SHA, "10"),
+        bootstrap.ORIGINAL_RUN, "1", "1", manifest_digest="sha256:" + "b" * 64)
+    recovery = aca.Checkpoint(
+        "update-api", aca.Candidate("v0.1.7", bootstrap.FAILED_CANDIDATE_SHA, "21"),
+        bootstrap.FAILED_RUN, "1", "1", manifest_digest=bootstrap.FAILED_ARTIFACT_DIGEST)
+    plan = bootstrap.cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
+    backend_digest, web_digest = "sha256:" + "c" * 64, "sha256:" + "d" * 64
+    backend = aca.image_ref("test.azurecr.io", "api", backend_digest)
+    api_image = backend
+    manifest_digest = "e" * 64
+    evidence = {
+        "original": original, "api_image": api_image, "api_revision": bootstrap.FAILED_API_REVISION,
+        "backend": backend, "client_id": "keepalive-client", "original_execution": "/jobs/migration/executions/original",
+        "failed_executions": ("/jobs/migration/executions/si4fhsr",
+                              "/jobs/migration/executions/lqbrerq", "/jobs/migration/executions/6mlivhs"),
+        "history_cutoff": "2026-12-01T00:00:00Z",
+    }
+    document = {"digests": {"backend": backend_digest, "web": web_digest}}
+    monkeypatch.setenv("TRUSTED_ARTIFACT_ID", "45")
+    monkeypatch.setenv("TRUSTED_ARTIFACT_DIGEST", manifest_digest)
+    monkeypatch.setenv("TRUSTED_INSPECT_EXECUTION", "/jobs/migration/executions/inspect-fixed")
+    monkeypatch.setattr(bootstrap, "continuation_source_evidence", lambda *args, **kwargs: evidence)
+    monkeypatch.setattr(bootstrap, "read_continuation_manifest", lambda *args, **kwargs: document)
+    verified_inspect = []
+
+    def verify_inspect(*args):
+        if scenario == "inspect_unknown":
+            raise aca.ReleaseError("inspect_outcome_unknown")
+        verified_inspect.append(True)
+
+    monkeypatch.setattr(bootstrap, "verify_continuation_inspect", verify_inspect)
+    api_revision = ((aca.image_ref("test.azurecr.io", "api", "sha256:" + "f" * 64))
+                    if scenario == "api_changed" else api_image)
+    monkeypatch.setattr(bootstrap, "verify_failed_api_revision",
+                        lambda *args: (api_revision, bootstrap.FAILED_API_REVISION))
+    monkeypatch.setattr(bootstrap, "check_original_app", lambda *args: None)
+    monkeypatch.setattr(bootstrap, "check_recovery_authorization", lambda *args: None)
+    def check_history(*args, **kwargs):
+        if scenario == "duplicate_after_inspect":
+            raise aca.ReleaseError("bootstrap_continuation_correlation_already_used")
+
+    monkeypatch.setattr(bootstrap, "assert_continuation_history", check_history)
+    events = []
+
+    class FakeAzure:
+        target = {"mysql_host": "example.mysql.database.azure.com"}
+        apps = {name: f"/apps/{name}" for name in aca.APPS}
+        job = "/jobs/migration"
+        registry_host = "test.azurecr.io"
+
+        def __init__(self):
+            self.running = dict.fromkeys(aca.APPS, False)
+            self.images = {}
+            self.checkpoint = None
+
+        def bootstrap_checkpoint(self):
+            return original
+
+        def recovery_checkpoint(self):
+            return recovery
+
+        def continuation_checkpoint(self):
+            return self.checkpoint
+
+        def tags(self):
+            return {bootstrap.KEY: original.encode(), bootstrap.RECOVERY_KEY: recovery.encode()}
+
+        def assert_execution_history(self, executions, **kwargs):
+            events.append(("history", tuple(executions)))
+
+        def record_continuation(self, old, prior, previous, current):
+            assert (old, prior, previous) == (original, recovery, self.checkpoint)
+            self.checkpoint = current
+            events.append(("checkpoint", current.stage))
+            return current
+
+        def finish_continuation(self, old, prior, previous, current, daily):
+            assert (old, prior) == (original, recovery)
+            assert (previous.stage, current.stage, daily.stage) == ("verify", "verified", "closed")
+            events.append(("finish", "verified"))
+
+        def stopped_legacy(self, name):
+            return not self.running[name]
+
+        def assert_shell(self, *args, **kwargs):
+            events.append(("shell", "keepalive"))
+
+        def app_state(self, name):
+            return "Running" if self.running[name] else "Stopped"
+
+        def lifecycle(self, name, action):
+            assert action == "start"
+            self.running[name] = True
+            events.append(("start", name))
+
+        def configure(self, name, image, suffix, client_id):
+            if scenario == "worker_update_unknown" and name == "worker":
+                raise aca.ReleaseError("configure_failed")
+            self.images[name] = image
+            events.append(("update", name))
+
+        def ready(self, name, image, *, run=None, revision_name=None):
+            if name == "api":
+                assert revision_name == bootstrap.FAILED_API_REVISION
+            elif run is not None:
+                assert run == "42"
+            return (image, revision_name or f"{name}--r42-a1") if self.running[name] else None
+
+        def migration_execution(self, image, action, correlation, sha, source="", **kwargs):
+            assert action == "reopen"
+            assert correlation == f"{bootstrap.FAILED_RUN}-{bootstrap.FAILED_ATTEMPT}-reopen"
+            assert sha == bootstrap.FAILED_CANDIDATE_SHA and source == bootstrap.TARGET
+            assert kwargs["expected_executions"][-1] == "/jobs/migration/executions/inspect-fixed"
+            events.append(("job", action))
+            return self.job + "/executions/reopen-fixed", {
+                "action": action, "correlation": correlation, "source": bootstrap.TARGET,
+                "target": bootstrap.TARGET, "result": "opened", "gate": "open",
+            }
+
+        def assert_keepalive_config(self):
+            events.append(("config", "keepalive"))
+
+        def probes(self):
+            events.append(("probes", "all"))
+
+    az = FakeAzure()
+    if error:
+        with pytest.raises(aca.ReleaseError, match=error):
+            bootstrap.continuation_complete(az, selected, plan, "42", "1", "", "")
+    else:
+        bootstrap.continuation_complete(az, selected, plan, "42", "1", "", "")
+        names = [name for kind, name in events if kind in {"start", "update"}]
+        assert names == ["api", "worker", "worker", "keepalive", "keepalive", "web", "web"]
+        assert events.index(("start", "api")) < events.index(("update", "worker"))
+        assert events.index(("update", "web")) < events.index(("job", "reopen")) < events.index(("finish", "verified"))
+        assert not any(kind == "job" and name == "upgrade" for kind, name in events)
+        assert verified_inspect == [True]
+    if scenario in {"api_changed", "inspect_unknown", "duplicate_after_inspect"}:
+        assert not any(kind in {"checkpoint", "update", "start", "job"} for kind, _ in events)
+    if scenario == "worker_update_unknown":
+        assert az.checkpoint.stage == "update-worker"
+        assert not any(kind == "job" for kind, _ in events)
+
+
+@pytest.mark.parametrize(("scenario", "error"), (
+    ("legacy", None), ("bound_inspect", None), ("bound_reopen", None),
+    ("prior_inspect", "bootstrap_continuation_correlation_already_used"),
+    ("prior_reopen", "bootstrap_continuation_correlation_already_used"),
+    ("embedded_inspect", "bootstrap_continuation_correlation_already_used"),
+    ("duplicate_inspect", "bootstrap_continuation_correlation_already_used"),
+    ("missing_template", "bootstrap_continuation_history_incomplete"),
+    ("missing_args", "bootstrap_continuation_history_incomplete"),
+    ("empty_command", "bootstrap_continuation_history_incomplete"),
+    ("next_page", "bootstrap_continuation_history_incomplete"),
+))
+def test_continuation_history_rejects_replayed_or_unverifiable_correlations(bootstrap_module, scenario, error):
+    bootstrap = bootstrap_module
+    az = bootstrap.BootstrapAzure.__new__(bootstrap.BootstrapAzure)
+    az.job = "/jobs/migration"
+    old_id = f"{az.job}/executions/old"
+    inspect_id = f"{az.job}/executions/inspect"
+    reopen_id = f"{az.job}/executions/reopen"
+    fixed = f"{bootstrap.FAILED_RUN}-{bootstrap.FAILED_ATTEMPT}"
+
+    def execution(execution_id, args):
+        return {"id": execution_id, "properties": {
+            "status": "Succeeded", "startTime": "2026-12-01T00:00:00Z",
+            "template": {"containers": [{"command": ["python"], "args": args}]},
+        }}
+
+    records = {old_id: execution(old_id, ["preflight", "legacy"])}
+    inspect = inspect_id if scenario in {"bound_inspect", "bound_reopen", "duplicate_inspect"} else None
+    reopen = reopen_id if scenario == "bound_reopen" else None
+    if inspect:
+        records[inspect_id] = execution(inspect_id, ["inspect", f"{fixed}-inspect"])
+    if reopen:
+        records[reopen_id] = execution(reopen_id, ["reopen", f"{fixed}-reopen"])
+    if scenario in {"prior_inspect", "prior_reopen", "duplicate_inspect", "embedded_inspect"}:
+        action = "reopen" if scenario == "prior_reopen" else "inspect"
+        argument = f"{fixed}-{action}"
+        if scenario == "embedded_inspect":
+            argument = f"--correlation={argument}"
+        records[old_id]["properties"]["template"]["containers"][0]["args"] = [action, argument]
+    if scenario == "missing_template":
+        del records[old_id]["properties"]["template"]
+    if scenario == "missing_args":
+        del records[old_id]["properties"]["template"]["containers"][0]["args"]
+    if scenario == "empty_command":
+        records[old_id]["properties"]["template"]["containers"][0]["command"] = []
+    expected = tuple(value for value in (old_id, inspect, reopen) if value)
+    az.assert_execution_history = lambda *args, **kwargs: None
+    az.arm = lambda path: (
+        {"value": list(records.values()), **({"nextLink": "next"} if scenario == "next_page" else {})}
+        if path == az.job + "/executions" else records[path])
+    kwargs = {"inspect_execution": inspect, "reopen_execution": reopen}
+    if error:
+        with pytest.raises(bootstrap.ReleaseError, match=error):
+            bootstrap.assert_continuation_history(az, expected, "2026-12-02T00:00:00Z", **kwargs)
+    else:
+        bootstrap.assert_continuation_history(az, expected, "2026-12-02T00:00:00Z", **kwargs)
+
+
+@pytest.mark.parametrize("action", ("inspect", "reopen"))
+def test_continuation_prepare_stops_before_job_when_old_correlation_exists(
+        bootstrap_module, monkeypatch, action):
+    bootstrap = bootstrap_module
+    az = bootstrap.BootstrapAzure.__new__(bootstrap.BootstrapAzure)
+    az.job = "/jobs/migration"
+    old_id = az.job + "/executions/old"
+    old = {"id": old_id, "properties": {"status": "Failed", "startTime": "2026-12-01T00:00:00Z",
+           "template": {"containers": [{"command": ["python"], "args": [
+               action, f"{bootstrap.FAILED_RUN}-{bootstrap.FAILED_ATTEMPT}-{action}"]}]}}}
+    az.arm = lambda path: {"value": [old]} if path.endswith("/executions") else old
+    az.assert_execution_history = lambda *args, **kwargs: None
+    az.bootstrap_checkpoint = lambda: "original"
+    az.recovery_checkpoint = lambda: "recovery"
+    az.continuation_checkpoint = lambda: None
+    az.tags = lambda: {}
+    az.migration_execution = lambda *args, **kwargs: pytest.fail("must not start an inspect Job")
+    evidence = {"original": "original", "original_execution": old_id, "failed_executions": (),
+                "history_cutoff": "2026-12-02T00:00:00Z"}
+    monkeypatch.setattr(bootstrap, "continuation_source_evidence", lambda *args, **kwargs: evidence)
+    monkeypatch.setattr(bootstrap, "check_recovery_authorization", lambda *args: None)
+    plan = type("Plan", (), {"check_window": lambda self, budget: None})()
+    with pytest.raises(bootstrap.ReleaseError, match="bootstrap_continuation_correlation_already_used"):
+        bootstrap.continuation_prepare(az, None, plan, "42", "1", "", "")
+
+
+@pytest.mark.parametrize(("scenario", "error"), (
+    ("valid", None), ("wrong_owner", "bootstrap_continuation_checkpoint_conflict"),
+    ("invalid_transition", "bootstrap_continuation_transition_rejected"),
+))
+def test_continuation_checkpoint_preserves_original_tags_and_rejects_replay(
+        bootstrap_module, monkeypatch, scenario, error):
+    bootstrap = bootstrap_module
+    aca = bootstrap.release
+    az = bootstrap.BootstrapAzure.__new__(bootstrap.BootstrapAzure)
+    az.apps = {"web": "/apps/web"}
+    original = aca.Checkpoint(
+        "inspect", aca.Candidate(bootstrap.FIRST_TAG, bootstrap.ORIGINAL_SHA, "10"),
+        bootstrap.ORIGINAL_RUN, "1", "1", manifest_digest="sha256:" + "b" * 64)
+    recovery = aca.Checkpoint(
+        "update-api", aca.Candidate("v0.1.7", bootstrap.FAILED_CANDIDATE_SHA, "21"),
+        bootstrap.FAILED_RUN, "1", "1", manifest_digest=bootstrap.FAILED_ARTIFACT_DIGEST)
+    selected = aca.Candidate("v0.1.8", "a" * 40, "31")
+    old_hash = hashlib.sha256(recovery.encode().encode()).hexdigest()
+    tags = {bootstrap.KEY: original.encode(), bootstrap.RECOVERY_KEY: recovery.encode(), "unrelated": "keep"}
+    writes = []
+    az.tags = lambda: dict(tags)
+
+    def arm(path, version, *, method, payload):
+        assert path == "/apps/web/providers/Microsoft.Resources/tags/default"
+        assert version == "2021-04-01" and method == "PATCH"
+        writes.append(payload)
+        tags.update(payload["properties"]["tags"])
+
+    az.arm = arm
+    monkeypatch.setenv("GITHUB_RUN_ID", "42")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
+    monkeypatch.setenv("APPROVAL_CANDIDATE_SHA", selected.sha)
+    monkeypatch.setenv("TRUSTED_ARTIFACT_DIGEST", "d" * 64)
+    first = bootstrap.ContinuationCheckpoint("start-api", selected, "42", "1", "d" * 64, old_hash)
+    if scenario == "wrong_owner":
+        tags[bootstrap.RECOVERY_KEY] = replace(recovery, stage="verify").encode()
+    if scenario == "invalid_transition":
+        first = replace(first, stage="reopen")
+    if error:
+        with pytest.raises(aca.ReleaseError, match=error):
+            az.record_continuation(original, recovery, None, first)
+        assert writes == []
+    else:
+        assert az.record_continuation(original, recovery, None, first) == first
+        assert tags[bootstrap.KEY] == original.encode()
+        assert tags[bootstrap.RECOVERY_KEY] == recovery.encode()
+        assert tags["unrelated"] == "keep"
+        assert tags[bootstrap.CONTINUATION_KEY] == first.encode()
+        assert len(writes) == 1
+
+
+@pytest.mark.parametrize("scenario", ("valid", "wrong_args", "wrong_receipt"))
+def test_failed_recovery_job_verification_binds_all_three_fixed_executions(
+        bootstrap_module, scenario):
+    bootstrap = bootstrap_module
+    aca = bootstrap.release
+    az = bootstrap.BootstrapAzure.__new__(bootstrap.BootstrapAzure)
+    az.job = "/jobs/migration"
+    az.registry_host = "test.azurecr.io"
+    az.target = {"mysql_host": "example.mysql.database.azure.com"}
+    backend_digest = "sha256:" + "c" * 64
+    image = aca.image_ref(az.registry_host, "api", backend_digest)
+    resources = {"cpu": 0.25, "memory": "0.5Gi"}
+    az.job_template = lambda: {"resources": resources}
+    expectations = {
+        "preflight": ("legacy_snapshot_unfenced", ""),
+        "bootstrap": ("bootstrap_fenced", ""),
+        "upgrade": ("migrated", bootstrap.SOURCE),
+    }
+
+    def arm(path):
+        name = path.rsplit("/", 1)[-1]
+        action = next(key for key, value in bootstrap.FAILED_EXECUTIONS.items() if value == name)
+        result, source = expectations[action]
+        args = [action, f"{bootstrap.FAILED_RUN}-1-{action}", bootstrap.FAILED_CANDIDATE_SHA]
+        if source:
+            args.append(source)
+        if scenario == "wrong_args" and action == "upgrade":
+            args[-1] = "0007_wechat_attempts"
+        container = {
+            "name": "migration", "image": image, "command": ["python", "-m", "backend.cloud_release"],
+            "args": args,
+            "env": [{"name": "DATABASE_URL", "secretRef": aca.MIGRATION_SECRET},
+                    {"name": "DATABASE_TLS_REQUIRED", "value": "true"},
+                    {"name": "MYSQL_HOST", "value": az.target["mysql_host"]}],
+            "resources": resources,
+        }
+        return {"id": path, "properties": {
+            "status": "Succeeded", "startTime": "2026-12-18T07:00:00Z",
+            "endTime": "2026-12-18T07:01:00Z",
+            "template": {"containers": [container]},
+        }}
+
+    az.arm = arm
+    az.assert_execution_history = lambda expected, **kwargs: None
+    receipts = []
+
+    def job_result(name, correlation, action, *, interval):
+        assert interval == ("2026-12-18T06:50:00Z", "2026-12-18T07:11:00Z")
+        result, source = expectations[action]
+        receipt = {"action": action, "correlation": correlation, "source": bootstrap.SOURCE,
+                   "target": bootstrap.TARGET, "result": result}
+        if action != "preflight":
+            receipt["gate"] = "fenced"
+        if scenario == "wrong_receipt" and action == "upgrade":
+            receipt["result"] = "pending"
+        receipts.append(receipt)
+        return receipt
+
+    az.job_result = job_result
+    if scenario == "valid":
+        verified = bootstrap.verify_failed_recovery_executions(
+            az, "/jobs/migration/executions/original", "2026-12-18T08:00:00Z",
+            {"digests": {"backend": backend_digest}}, None)
+        assert verified == tuple(
+            f"/jobs/migration/executions/{name}" for name in bootstrap.FAILED_EXECUTIONS.values())
+        assert len(receipts) == 3
+    else:
+        error = "bootstrap_continuation_execution_mismatch" if scenario == "wrong_args" else (
+            "bootstrap_continuation_execution_receipt_mismatch")
+        with pytest.raises(aca.ReleaseError, match=error):
+            bootstrap.verify_failed_recovery_executions(
+                az, "/jobs/migration/executions/original", "2026-12-18T08:00:00Z",
+                {"digests": {"backend": backend_digest}}, None)
 
 
 def test_recovery_target_fingerprint_uses_old_projection_without_weakening_new_binding(bootstrap_module):
@@ -385,7 +799,7 @@ def test_recovery_rechecks_approval_and_candidate_before_each_write(
     changed_plan = replace(plan, notes_hash="b" * 64)
     monkeypatch.setattr(bootstrap, "check_candidate", lambda: (
         replace(selected, tag="v0.1.5") if change == "candidate" else selected,
-        changed_plan if change == "notes" else plan))
+        changed_plan if change == "notes" else plan, "recovery"))
     monkeypatch.setenv("APPROVAL_CANDIDATE_SHA", selected.sha)
     monkeypatch.setenv("APPROVAL_NOTES_HASH", plan.notes_hash)
     monkeypatch.setenv("ACA_RELEASE_GITHUB_ENVIRONMENT_ID", "30")
@@ -393,7 +807,7 @@ def test_recovery_rechecks_approval_and_candidate_before_each_write(
         from datetime import datetime, timedelta, timezone
         now = datetime.now(timezone.utc)
         plan = replace(plan, window=(now - timedelta(hours=2), now - timedelta(seconds=1)))
-        monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan))
+        monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan, "recovery"))
 
     def approval(run, attempt, environment_id, **kwargs):
         assert (run, attempt, environment_id) == ("42", "1", "30")
@@ -694,14 +1108,22 @@ def test_recovery_only_fences_with_two_verified_preflight_execution_ids(bootstra
 
 def test_recovery_workflow_has_readonly_first_gate_and_requires_uploaded_evidence():
     workflow = (ROOT / ".github" / "workflows" / "aca-bootstrap-trusted.yml").read_text(encoding="utf-8")
-    candidate, recovery = workflow.split("\n  recovery:\n", 1)
+    candidate, remainder = workflow.split("\n  recovery:\n", 1)
+    recovery, continuation = remainder.split("\n  continuation:\n", 1)
     assert "environment:" not in candidate and "id-token: write" not in candidate
+    assert "mode: ${{ steps.candidate.outputs.mode }}" in candidate
     assert recovery.count("environment: aca-test-bootstrap") == 1
     assert recovery.index("recovery-prepare") < recovery.index("actions/upload-artifact@") < recovery.index("recovery-complete")
     assert "aca-bootstrap-recovery-${{ github.run_attempt }}" in recovery
     assert "az acr build" not in recovery and " run seal" not in recovery
     assert "TRUSTED_ARTIFACT_ID: ${{ steps.recovery.outputs.artifact-id }}" in recovery
     assert "TRUSTED_ARTIFACT_DIGEST: ${{ steps.recovery.outputs.artifact-digest }}" in recovery
+    assert "if: needs.candidate.outputs.mode == 'continuation'" in continuation
+    assert continuation.count("environment: aca-test-bootstrap") == 1
+    assert (continuation.index("continuation-prepare") < continuation.index("actions/upload-artifact@")
+            < continuation.index("continuation-complete"))
+    assert "TRUSTED_INSPECT_EXECUTION: ${{ steps.inspect.outputs.inspect_execution }}" in continuation
+    assert "az acr build" not in continuation and "upgrade" not in continuation
 
 
 @pytest.mark.parametrize("scenario, error", (
@@ -928,6 +1350,31 @@ def release_target(release_modules, monkeypatch):
     monkeypatch.setattr(aca.Azure, "arm", arm)
     monkeypatch.setattr(aca, "exchange", exchange)
     return target, records, records[tag_path]["properties"]["tags"], writes, probes
+
+
+@pytest.mark.parametrize("name", ("api", "web"))
+@pytest.mark.parametrize(("ports", "valid"), (
+    (None, True),
+    ([], True),
+    ([{"external": False}], True),
+    ([{"external": True}], False),
+    ([{}], False),
+    (["invalid"], False),
+    ({}, False),
+    (False, False),
+))
+def test_app_validates_nullable_additional_port_mappings(release_modules, release_target, name, ports, valid):
+    aca, _ = release_modules
+    target, records, *_ = release_target
+    props = records[target["apps"][name]]["properties"]
+    props["configuration"]["ingress"]["additionalPortMappings"] = ports
+    az = aca.Azure(target)
+
+    if valid:
+        assert az.app(name) is props
+    else:
+        with pytest.raises(aca.ReleaseError, match=f"{name}_topology_changed"):
+            az.app(name)
 
 
 def test_split_environment_configuration_reconstructs_existing_target(release_modules, release_target, monkeypatch):
@@ -1336,6 +1783,8 @@ def test_aca_ready_requires_the_actual_active_revision_digest_and_worker_replica
     active["template"] = actual
     assert az.ready("worker", image, run="42") == (image, revision)
     assert az.ready("worker", image, run="99") is None
+    assert az.ready("worker", image, revision_name=revision) == (image, revision)
+    assert az.ready("worker", image, revision_name="worker--unexpected") is None
 
 
 def test_web_cold_probe_never_wakes_unverified_route(release_modules, monkeypatch):
@@ -1633,7 +2082,7 @@ def test_bootstrap_has_no_azure_access_before_independent_approval(
 
     selected = bootstrap.release.Candidate("v0.1.0", "a" * 40, "21")
     plan = cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
-    monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan))
+    monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan, "recovery"))
     monkeypatch.setenv("APPROVAL_CANDIDATE_SHA", selected.sha)
     monkeypatch.setenv("APPROVAL_NOTES_HASH", plan.notes_hash)
     monkeypatch.setattr("sys.argv", ["aca_bootstrap", phase])
@@ -1656,7 +2105,7 @@ def test_bootstrap_second_stage_rechecks_first_approval_for_current_attempt(
 
     selected = bootstrap.release.Candidate("v0.1.0", "a" * 40, "21")
     plan = cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
-    monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan))
+    monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan, "recovery"))
     monkeypatch.setenv("APPROVAL_CANDIDATE_SHA", selected.sha)
     monkeypatch.setenv("APPROVAL_NOTES_HASH", plan.notes_hash)
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
@@ -1682,7 +2131,7 @@ def test_recovery_rejects_reruns_before_approval_or_azure(bootstrap_module, monk
     bootstrap = bootstrap_module
     selected = bootstrap.release.Candidate("v0.1.4", "a" * 40, "21")
     plan = bootstrap.cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
-    monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan))
+    monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan, "recovery"))
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
     monkeypatch.setattr("sys.argv", ["aca_bootstrap", command])
     monkeypatch.setattr(bootstrap, "approval", lambda *args, **kwargs: pytest.fail("approval on rerun"))
@@ -1699,7 +2148,7 @@ def test_recovery_phases_use_the_same_single_environment_approval(
     selected = bootstrap.release.Candidate("v0.1.4", "a" * 40, "21")
     plan = bootstrap.cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
     configure_release_environment(monkeypatch, target)
-    monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan))
+    monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan, "recovery"))
     monkeypatch.setenv("APPROVAL_CANDIDATE_SHA", selected.sha)
     monkeypatch.setenv("APPROVAL_NOTES_HASH", plan.notes_hash)
     monkeypatch.setenv("ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID", "identity")

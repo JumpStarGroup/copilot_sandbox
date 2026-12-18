@@ -348,10 +348,11 @@ class Azure:
         if name in BACKGROUND:
             valid_ingress = ingress is None and props["template"].get("scale", {}).get("minReplicas", 0) >= 1
         else:
-            valid_ingress = (ingress is not None and ingress["external"] is (name == "web")
+            ports = ingress.get("additionalPortMappings") if isinstance(ingress, dict) else None
+            valid_ingress = (isinstance(ingress, dict) and ingress["external"] is (name == "web")
                              and (name != "web" or ingress.get("allowInsecure", False) is False)
-                             and all(port.get("external") is False
-                                     for port in ingress.get("additionalPortMappings", [])))
+                             and (ports is None or isinstance(ports, list)
+                                  and all(isinstance(port, dict) and port.get("external") is False for port in ports)))
             if name == "web":
                 scale = props["template"].get("scale", {})
                 valid_ingress = valid_ingress and scale.get("maxReplicas", 10) > scale.get("minReplicas", 0)
@@ -493,13 +494,15 @@ class Azure:
     def active_revisions(self, name):
         return [r for r in self.revisions(name) if r["properties"]["active"]]
 
-    def ready(self, name, image=None, *, run=None):
+    def ready(self, name, image=None, *, run=None, revision_name=None):
         props = self.app(name)
         actual = single(props["template"])["image"]
         if image is not None and image != actual:
             return None
         revision = props.get("latestReadyRevisionName")
         if not revision or props.get("latestRevisionName") != revision:
+            return None
+        if revision_name is not None and revision != revision_name:
             return None
         if run and not re.search(rf"--r{run}-a[1-9][0-9]{{0,9}}$", revision):
             return None

@@ -1,5 +1,179 @@
 # 平台 ACA 云部署设计
 
+<a id="r16-v017-continuation"></a>
+
+## r16：v0.1.7 `update-api` 后一次性续接（已批准）
+
+### 0. 依据、当前现场和边界
+
+- **任务与输入**：`aca-cloud-deployment` / [#1](https://github.com/JumpStarGroup/copilot_sandbox/issues/1)，工作目录 `C:\source\copilot_sandbox.worktrees\wechat-acp-integration-copilot-sandbox`，分支 `agents/aca-actions-existing-env`；本机 HEAD `5bea0a1d718d7a2e722d12597fd3555dadc2b45a`，另有未提交的 null 字段修复及本任务角色文档。依据[已确认需求 r17](../requirements/req-aca-cloud-deployment.md)、[已批准 r15/r15.1](#r15-simplified-inspect-recovery)、[Dev 现场与修复记录](../development/dev-aca-cloud-deployment.md)及[发布记录](../releases/release-v0.1.7.md)。用户本轮要求分析和设计续接及独立验证；**该请求不是对本草案、云端执行或新 Environment 审批的批准**。
+- **只读事实（2026-12-18 本轮）**：[运行 50244236678/1](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50244236678) 已结束且失败，`v0.1.7` 为不可变正式 Release，候选 `C0=213b5986b6fa598911130dfea4b29b642e903db8`。恢复 artifact ID `17204141839`、digest `sha256:8abba6aca132fc1c510bbd644ef5b0194c84f9543ddf5473c329ce5f179a7652` 当时未过期。原 `bootstrap-checkpoint` 仍为 `v0.1.3/inspect`；`bootstrap-recovery-checkpoint` 为 `v0.1.7/update-api`、run/attempt `50244236678/1`，无 `release-checkpoint`。四 App 均 `Stopped/Succeeded`，API 最新 revision `ca-sandbox-api--r50244236678-a1`，其他三个仍为先前 revision。Job 历史本轮读到 9 条终态，其中本次 `si4fhsr`、`lqbrerq`、`6mlivhs` 为 `Succeeded`，对应 preflight、bootstrap、upgrade；这是时间点快照，不是原子锁或永久允许清单。
+- **已验证与未知分开**：Dev 用实际 API 响应复现 `additionalPortMappings: null` 触发 `TypeError`，本地修复后通过该调用；Actions 未输出堆栈，所以这是强证据而非独立证明唯一根因。原代码到达 `update-api` 前要求升级回执为 `migrated/fenced`，但此推断与 Job 成功均**不证明此刻数据库 schema、门闩或所有外部写入者状态**。当前未连接数据库；停机和业务影响持续，不能保证在现有窗口内恢复。
+- **一次性范围**：只处理上述原始运行的 `update-api` 且 API 更新已准确落地的现场。不存在通用任意阶段续跑、自动回滚或重跑迁移。保留所有原始 Release、run、artifact 和检查点；不修改用户 Sandbox，不重建数据库、App 或镜像。若证据或现场不符合本设计，停止并另行设计对账，不扩大例外。
+
+### 1. 关键身份与启动条件
+
+1. **先验证已完成部分，绝不重复升级。** 新受信代码只能接收原运行 `50244236678/1`、原候选 `C0`、上述旧 artifact、原检查点和 `update-api` 的精确绑定；旧 run 必须为 release 事件、attempt 唯一且已失败结束，`v0.1.7` Tag 指向 `C0`。实际读取并验证旧 artifact ZIP 的 ID、digest、内容与旧审批及目标绑定，不把 artifact 未过期元数据当成内容验证；原 `v0.1.3` 的证据与镜像 digest 同样按 r15 验证。ARM 全量分页完整检查原预检和本次三个精确 Job ID、命令、参数、镜像、终态及各自唯一匹配日志回执；本次 `upgrade` 回执须为 `migrated/fenced` 且 source/target 分别为 `0004_pat_credential`、`0009_keepalive_rules`。允许早于原预检的历史仍按 r15.1，其他新增、重复、运行中、缺页或未知执行均停止。日志使用执行时间及名称限定；超时、重复或权限不足不当成成功。
+2. **不能用新运行冒充旧门闩所有者。** 既有 [cloud_release](../../backend/cloud_release.py) 将门闩 owner 固定为 `<run_id>:<candidate_sha>`；本次应是 `50244236678:213b5986b6fa598911130dfea4b29b642e903db8`。既有 `inspect` 和 `reopen` 都以命令参数的 correlation 中的 run 与 SHA 核对该 owner。新 Release 的 run/SHA 与旧 owner 必然不同，不能直接使用新 run 调用旧 `reopen`、改库 owner 或抹掉 gate。续接仅在完整证据和当前门闩均匹配后，以**固定旧** `50244236678-1-inspect`、`50244236678-1-reopen` correlation 和 `C0` 作为原 backend digest 的 Job 参数；它们不是新 run 的身份。新工作流必须另外记录当前 Release、run/attempt、审批及新 Job execution ID，并按 execution ID、时间和精确 correlation 获取唯一回执。先验证旧 run 已终结且完整历史里没有任何同 correlation 的先前 inspect/reopen；任何重复、额外执行或结果未知均停止。不得将此固定例外泛化为调用方可指定任意 owner、SHA、命令、镜像或连接。
+3. **当前数据库必须重新核验。** 在新的受保护 Environment 当次审批和维护窗口内，限定原 backend 镜像、原迁移 Job 模板及上述固定参数，先执行一次 `inspect`（读取数据库但会创建一个 Azure Job execution，不是零副作用）；按精确执行 ID、关联及唯一回执核对 `schema_current`、source/target 均 `0009_keepalive_rules`、gate `fenced`。`inspect` 的既有代码在 gate owner 非空且不等于第 2 条旧 owner 时会失败；`fenced` 的结构校验又要求 owner 非空，因此两者共同确认旧 owner。它只验证实现中的 schema 子集和门闩，**不会验证所有结构，也不会证明 in-flight 为零**。执行前分别确认原/新检查点和完整 Job 历史未变；未知结果不得重复发起。若无法使用受控 Job/日志读回，停止而非使用本机直连或修改 Secrets。
+4. **在启动 App 前另核对 idle 与旁路隔离。** 环境负责人须持续隔离本平台外全部数据库及控制面写入者，人工对账旧操作终态；这不是 Azure tag 可证明的锁。由获准 DBA 在可访问私网数据库的受控会话以只读权限执行显式只读查询，或在后续批准的受信实现中提供只读、固定查询的等效检查：核对 gate 唯一行 protocol/state/旧 owner、`aca_release_inflight` 的 `kind=work` 无行，并按 [cloud_release.idle](../../backend/cloud_release.py) 的资源、微信及 keepalive 在途/未知/租约判据全部为空；核对 target revision 与实现要求的表、索引、约束/列类型。仅记录布尔结论、时间与版本，不输出业务行或凭据。SQL/TLS 失败、缺表、结果未知、任何在途记录或不能证明旁路隔离时停止；不要把 `inspect` 回执、App 停止或 Job 终态代替该检查。临时数据库访问和任何新只读 Job 仍需对应环境授权；测试可用合成数据，不以真实凭据为实现前置。
+5. **准确验证 API 已应用而非盲目再 PATCH。** 读取 API App 和 revision 的完整分页状态；要求现为 `Stopped` 且所有 revision 零副本，唯一目标 active revision 为 `ca-sandbox-api--r50244236678-a1`，其 template digest 与原 artifact 的 backend digest 一致、provisioning 已成功，目标发布开关/TLS/保活值和配置、身份、Secrets 名称、网络、扩缩容均与审阅过的原基线加既有 `configure(api)` 的预期投影相符。比较 revision 与 App 的实际模板，不以名称、`Healthy` 或 digest 单独代替配置校验；不得读取 Secret 值。其他三个 App 及 keepalive 外壳、原镜像、配置/身份与原 artifact 基线一致，均已停止且零副本。任何 API PATCH 部分结果、外部配置漂移、运行中 revision 或旧应用额外变更不能自动覆盖，停止人工对账。
+
+### 2. 新的一次性受控执行
+
+1. **固定新的发布控制版本，不改变已迁移应用内容。** Dev 在同分支为本 null 修复和本续接协议实现独立、默认不可达的一次性受信入口；普通 `recovery-complete` 对已存在恢复检查点仍拒绝。发布控制代码经独立验证及受保护 PR 合入获得新受信 `B2`，按原 r15 的最小权限、精确 OIDC subject 配置并读回，再由单一 caller 的受保护 PR 固定 `B2`，取得 main CI 通过的候选 `C2`。以原 `C0`、`v0.1.3` 与 `C2` 的构建归档逐项比较路径、权限与内容，必须相同，复用原 artifact 两个已存在且平台匹配的镜像 digest，不构建或推送应用镜像；与 `C0` 不等价则停止，不把新提交 SHA 冒充旧镜像的源码。保留旧失败 Release 的结果，新的正式递增 Release 说明须明确唯一 continuation 标记、原 run/attempt、固定 schema、实际窗口及停机影响；不允许修改旧说明续权。
+2. **新批准与串行。** 仅 `published` 正式 Release、当前新的不可变 Tag→`C2`、成功 main CI、一次 `aca-test-bootstrap` 独立 reviewer 审批及新 run/attempt `1` 才可调用；审批前无 Azure 身份，审批人与发起人不同、不管理员绕过。沿用 `aca-test-release` 同一串行组、原目标 allowlist、精确 OIDC、原构件、说明哈希和单一审批约束；进入窗口后准备须至少剩 135 分钟、首次后续写入前至少剩 85 分钟，后续动作保留既有有界预算和窗口检查。旧审批不能授权新运行；更改说明、过期、候选变化或任一证据失效即停止。
+3. **先观察，再记录一次性续接身份。** 在步骤 1 全量证据、步骤 1.3 数据库 inspect、步骤 1.4 DBA 或等效 idle 核验、步骤 1.5 四 App 和持续隔离均满足后，写入**独立的** `bootstrap-continuation-checkpoint`，绑定原 checkpoint 原文摘要、原 artifact digest、`C0`、新 Release/`C2`、新 run/attempt、新审批与当前阶段；仅此新标记可推进，保留原 `bootstrap-checkpoint` 和 `bootstrap-recovery-checkpoint` 的值不变。写前核对新标记和日常水位不存在、tag 容量足够，写后逐项读回并确认其他 tags 未变。每次可变操作前重核授权、窗口、原/新检查点、完整 Job 执行集合和相应 App 的预期状态；tag Merge 非原子锁，不替代旁路隔离和串行。任何请求结果未知、断电或取消后停止，不把已记录的待执行阶段视为可安全重放。
+4. **从已确认的 API 启动继续，不再修改 API 模板。** 对齐后从 `start-api` 开始，记录“准备启动”后仅启动现有目标 revision、等待实际 Running/Healthy/期望 digest 和副本；再依次对 worker、keepalive、web 执行原 `configure → start（若停止）→ ready`，逐项记录与读回，继续使用原镜像和保活关闭配置。任何启动/更新失败或结果未知都停止，不启动旧版本或跳过到下一项。执行期间 gate 保持 fenced；仅启动已验证可识别门闩的目标应用，外部旁路继续隔离。`web` 首页与 `/api/health` 的就绪探测按现有协议，不将维护期间的健康探针当成业务开放。
+5. **最后开门，严格使用旧 owner。** 四 App 配置、目标 revision 和健康均核实后，再查原、新检查点和完整 Job 历史、当次审批、窗口及旁路隔离。只有旧 owner 的一次性 `50244236678-1-reopen`、`C0`、目标 `0009_keepalive_rules` 才可执行；既有 `reopen` 自身重验 `fenced`、目标 schema、`inflight=false` 与 `idle=true`，失败或未知停止，不修改 owner、不补写成功。以精确新 execution ID 与唯一回执验证 `opened/open`，再做首页/API、四 App、目标 schema 和 gate 核验；现有 `verify` 使用旧 run 检查 revision 命名，新续接中各 App 的 revision 可能分别带旧/新 run，必须按**每个 App 明确保存的实际目标 revision**及 digest 核验，不以统一新 run 正则冒充兼容。
+6. **完成与恢复。** 最终仅在全部验证成功、窗口和审批仍有效时，原子地对 tags Merge 写入新的 `release-checkpoint=closed`（绑定新 Release/`C2`、新 run）和新续接标记 `verified`，读回并确认两份旧检查点未变；这与旧 `finish_recovery` 同一身份绑定规则不同，须新建专用严格终结逻辑，不能重用会改写旧恢复检查点的实现或手填 `verified`。如该写请求或 `reopen` 结果未知，保留现场、以 Job/回执/数据库及 tags 对账后由人类决定；不重放 `reopen`、不 stamp、不降级 schema、不清空标记。没有旧版兼容性证明不得回滚旧 App；确需恢复另设计。成功后仍须实际部署版本的独立 Web 专项/回归和人类业务接受；日常工作流切换及撤销恢复信任另获授权。
+
+### 3. 验证映射、执行条件及批准
+
+| 标准 | Dev 与独立 Test 应验证的行为（计划，不是通过证据） |
+| --- | --- |
+| AC-03a/11a/13 | 注入旧 owner/新 owner 混淆、schema 非目标、gate 非 fenced、inflight/idle 不明、旁路未隔离、inspect 失败/重放/未知；断言零 App 启动、零升级/重开。唯一正例用旧 owner 执行只读 inspect 和最终 reopen，新的 run 身份单独留痕。 |
+| AC-11a/13 | 旧 run/attempt/Release/artifact/Job ID、模板、回执、分页、预检历史、tag 变化、API revision/配置漂移、额外 Job、已存在续接标记逐一故障注入；首写、启动、PATCH、reopen、最终 tags 的超时/结果未知不得自动重试。保证旧阶段及 Job 记录不重放，尤其 upgrade 调用数为零。 |
+| AC-07a/08a/09 | 校验新正式 Release、归档等价、原 OCI digest、唯一 Environment 审批、固定 `B2`、窗口 135/85 分钟、并发串行；待批、错身份、修改说明、非首 attempt 或过期时无 Azure 写入。敏感内容不出日志和证据。 |
+| AC-10a/10b/12 | 四 App 按 API→worker→keepalive→web，API 保留旧目标 revision、后三个可属新 run；digest、实际配置和健康均逐项验证后才可 reopen/最终水位；模拟版本不符、零副本、失败和门闩未开均不可报告成功。实际恢复后执行授权 Web 专项/回归并留证。 |
+
+- **阻塞分类**：本设计还需人类批准；Dev 可先用合成数据验证 null 修复，但不能在未批准 r16 时实现或运行续接。专用 MySQL 可获准后隔离验证旧 owner、目标 schema 和 in-flight，缺少则记录未运行；真实数据库只读检查、环境负责人持续隔离、发布窗口和当次独立审批是**真实执行条件**，不要求 Dev 在本地接触真实数据。具体开发拆分由 Dev 在其记录维护。
+- **人类批准**：本对话用户（未提供姓名）于 **2026-12-18 15:50:52 +08:00** 明确回复“批准新草案”，批准本节 r16 的当前完整内容和范围，准许交 `SDLCRole_Dev` 实施。批准仅覆盖该一次性 `v0.1.7/update-api` 续接设计；不授权提交/推送、Azure/GitHub 配置变更、创建新 Release、当次 Environment 审批、业务接受或现场部署。实施及独立验证通过后仍需分别取得环境与执行授权。
+- **状态**：r16，2026-12-18，Architect；**已获人类批准，可交 Dev 实施**。旧 r15 的 `update-api` 后禁止重跑继续有效，直到实现、独立验证和相应环境授权完成。
+- **Issue 跟踪**：已读取 #1 与最后一页阶段评论；本机后续 v0.1.7 状态较 Issue 更新。当前可用 MCP 未发现评论写入工具，按本任务既有工作流未换用未确认的备用写路径；本草案尚未同步。未修改 Issue、代码、数据库、Azure 或 GitHub 配置。
+
+<a id="r15-1-recovery-job-history"></a>
+
+## r15.1：一次性恢复 Job 历史判定（记录既有批准，待独立验证）
+
+- **范围与版本**：`aca-cloud-deployment`，[Issue #1](https://github.com/JumpStarGroup/copilot_sandbox/issues/1)，`SDLCRole_Architect`，2026-12-18。沿用 `C:\source\copilot_sandbox.worktrees\wechat-acp-integration-copilot-sandbox`、分支 `agents/aca-actions-existing-env`。输入为[已确认需求 r17](../requirements/req-aca-cloud-deployment.md)、[已批准 r15](#r15-simplified-inspect-recovery)及 Dev 末段。仅替代 r15 §2 中“历史仅有原成功预检／恰为原、新两条”的**总数限制**，并补充 r15 §4 的验证映射；原文保留作历史。除此以外的门禁不变，也不修改需求或新增 AC。
+- **批准依据**：本对话用户（未提供姓名）回复“允许，请尽快处理！”，批准在该次一次性恢复中兼容 ARM 未返回结束时间的旧终态执行；见 [Dev 2026-12-18 13:46 +08:00 记录](../development/dev-aca-cloud-deployment.md#2026-12-18-1346-0800获准兼容-azure-未返回结束时间的历史)及已读回的 [Issue #1 阶段评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7831599478)。13:46 是 Dev 记录时间；Issue 评论是佐证，不是另一次人类批准。本修订只补记该决定，不授予任何发布或写入权限。
+- **核对基线**：[PR #29](https://github.com/JumpStarGroup/copilot_sandbox/pull/29) 合并到 `main` 的提交为 `f5b1a3429a5a9d4049471d213d351283f378a577`，本机 HEAD／PR head 为 `92163c54d8a0f7dcdfbcdffc82aeeac6a849726a`；二者 Git tree 一致，角色文档另有未提交内容。实际合并差异仅为 `README.md`、`scripts/azure/aca_release.py` 和 `tests/test_aca_release.py`。Dev 报告的合并 CI 与本地测试不替代本轮独立 Test。
+
+**恢复专用规则。** `cutoff` 始终是已验证原预检执行的 ARM `startTime`，不是维护窗口或本次预检的开始时间。原预检、以及本次预检完成后的原／新预检，仍须按阶段精确匹配各自唯一的预期执行、验证 `Succeeded` 和既有唯一回执绑定；额外旧终态不能替代任何预检。列表必须完整；有 `nextLink`、执行 ID 无效/重复、缺少预期执行或状态不符均拒绝。只允许额外执行同时满足：
+
+1. 当前状态为终态（`Succeeded`、`Failed`、`Stopped`、`Canceled`），且 `startTime` 有效并严格小于 `cutoff`；
+2. `endTime` 缺失或为 `null` 时可放行，但这**不能证明**执行在原预检开始前已结束，也不能替代现场停写、旁路隔离、旧操作对账或新鲜预检。若 `endTime` 有值，则必须有效且满足 `startTime <= endTime < cutoff`；空字符串或无效值不是缺失。
+
+同一边界用于只读准备、首次写恢复 `inspect` 前、启动本次 preflight 前、验证两条预检后及启动封门 Job 前。未知新增（包括已终结但开始不早于 `cutoff`）、运行中或无法判定的记录仍阻断；发现时不启动下一 Job、不继续升级。已有检查点或写入结果未知时按 r15 停止并对账，不视为无副作用、不得盲重跑。默认无 `cutoff` 的日常严格路径仍拒绝任何额外执行；窗口、审批、身份绑定、现场停写、迁移顺序和回退限制均不变。
+
+**验收映射与 Test 交接（计划，非通过证据）。** 在上述代码基线、隔离的本机环境独立运行发布及迁移门禁（仓库根执行 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short -rs tests\test_aca_release.py tests\test_migrations.py`），再独立回放下列边界与故障。专用 MySQL 未获准或不可用时如实记未运行，不连接共享库、不把跳过算通过。
+
+| AC | 实现位置与独立断言 |
+| --- | --- |
+| AC-13 | `aca_bootstrap.py::verify_original_preflight` / `recovery_complete`：回放 1 条原成功预检 + 5 条旧终态（其中 2 条缺 `endTime`），再加入唯一新成功预检与匹配回执，用 mock 验证可到达封门 Job；分别覆盖显式 `null`、`endTime == startTime < cutoff`，以及缺失、重复、非成功预检或回执错配不得被旧记录补足。 |
+| AC-03a、AC-11a | `aca_release.py::Azure.assert_execution_history` 及 preflight／封门的启动前检查：拒绝缺失/无效 `startTime`、`startTime >= cutoff`、无效或空 `endTime`、`endTime < startTime`、`endTime >= cutoff`、有 `nextLink`、未知新增及运行中执行。分别在首次 `inspect` 前和各 Job 启动前注入非法记录：前者不写检查点，后者不启动该 Job、不继续升级且不抹除已有证据。同一旧记录用默认严格模式必须被拒绝，只有精确预期执行集合可通过。 |
+
+本增量无应用 UI/API 或 schema 变化，不新增 Web 场景；r15 的真实恢复后首页与 `/api/health` 专项、适用 Web 回归及现场/OIDC/迁移验证仍按原门禁，在另获授权的环境执行并分别留证。用户负责顺序交接 `SDLCRole_Test`；Architect 本轮只做静态核对和文档修订，不运行 Test，不提交、推送、改配置、发 Release 或部署。
+
+**Issue 同步**：已用 MCP 读回 #1 正文与相关阶段评论；当前未发现 `add_issue_comment`。旧记录显示曾使用 `gh` 同步，但未能核实备用授权仍适用于本轮；不改用 `gh` 写入，本阶段评论待同步。
+
+<a id="r15-simplified-inspect-recovery"></a>
+
+## r15：一次审批完成 `inspect` 接管（已批准）
+
+### 0. 范围与审查结论
+
+- **任务**：`aca-cloud-deployment`，[Issue #1](https://github.com/JumpStarGroup/copilot_sandbox/issues/1)；`SDLCRole_Architect`，2026-12-18。沿用 `C:\source\copilot_sandbox.worktrees\wechat-acp-integration-copilot-sandbox`、分支 `agents/aca-actions-existing-env`，HEAD `ae7a3ca` 加既有未提交修改。依据已确认的[需求 r17](../requirements/req-aca-cloud-deployment.md)、下文已批准 r14 和[用户选择 B 的交接](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7827959779)。已读回 Issue 正文和最新阶段评论；旧正文的首发范围由后续已确认的需求和决定取代。
+- **已批准的增量**：只简化 `v0.1.3` 的一次性恢复，替代 r14 的写死日期、唯一恢复版本、双审批及双 Environment 配置；其余现场、数据、回执和发布保护不变。用户已确认先简化并接受可能延期；批准依据见 §4，不重新授权之前的固定窗口候选发布。
+- **已核对实现**：[Release 校验](../../scripts/azure/release_gate.py)已解析 UTC 窗口、计算说明哈希并核验当次审批；[恢复脚本](../../scripts/azure/aca_bootstrap.py)另限制固定日期及 Tag。[受信工作流](../../.github/workflows/aca-bootstrap-trusted.yml)将准备和执行分在两处审批，但本次准备步骤只读原现场与构件，不用它来创建外壳或等待配置数据库 Secret。这是合并审批的依据；外壳及 Secret 名称元数据仍须当次读回，不能仅凭旧记录视为已就绪。
+
+### 1. 发布、窗口与一次批准
+
+1. **发布负责人**在候选 `C` 的受保护 `main` push CI 通过后，准备下一未占用且递增的正式版本（首次可用 `v0.1.4`，改期可用 `v0.1.5`）。保持原 Features/Fixes/Migration and downtime 格式，维护段要求唯一 `Recovery: v0.1.3`（只作固定识别，不选择其他历史运行）、`Mode: maintenance`、`Schema: 0004_pat_credential -> 0009_keepalive_rules`、已获环境负责人确认的 `Window: <UTC 起点> to <UTC 截止>` 及影响说明。仍要求正式 `published` 事件、不可变 Tag/构件、精确 Tag→`C`、受保护 main 与 Candidate 的两项成功 CI。只放开恢复版本的固定常量，自动校验数值版本大于 `v0.1.3`；原 run/attempt、源/目标和构建内容不放开。不推送活动详情、凭据或内部 Azure 标识到 Release。
+2. **只读候选 job**没有 Environment 或 `id-token: write`，保留拒绝同名仓库/组织 Secret 回退的守卫。只接受发布事件载荷中原始说明与按 Release ID 读取的当前说明哈希一致的候选；GitHub 的[不可变 Release](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases)仍允许编辑说明，不能把 `immutable=true` 当作说明锁。摘要展示 Release、Tag、提交、UTC 窗口、schema、受信 SHA、run/attempt 和批准指令。可以提前发 Release，但应在窗口开启后审批，而非让已批准的 job 持权等待。编辑说明不会触发部署，也不允许在重读后扩大已确认窗口。
+3. **独立审批人**只在 `aca-test-bootstrap` 执行一次 GitHub Environment 批准，并在同一次操作填写 `approve <run_id>/<attempt>`。核对上述候选及已确认的维护窗口、确认无其他发布、原业务/外部操作的结果已对账，环境负责人已隔离旁路数据库或控制面写入且会持续隔离至发布结束。禁自批、禁管理员绕过、保留具名 reviewer 和 `Tag: v*` 规则。此批准同时覆盖只读准备和门禁通过后的本次写入；没有第二次点击、Issue 批准或 Azure Portal 阶段确认。人工现场核对不是锁，不替代工作流的现场检查。
+4. **一个受信 Environment job**在批准后取相同的受信 SHA 和候选快照。复用现有审批校验，在获取 Azure 身份前重读 Release、核对 Release ID/Tag/提交/说明哈希、受信 SHA、当前 run/attempt 与 Environment ID。`Re-run`（attempt 大于 `1`）不进入恢复，不接受旧批准；需重新安排时走下文的新正式 Release。GitHub 串行组保持 `aca-test-release`，不取消在途发布。候选源码只为原镜像构建归档对比而取用，不在持有 Azure 身份的 runner 上执行候选脚本。
+
+### 2. 批准后动作与停止边界
+
+- **两步自动执行，只有一份审批。** 在只读准备入口先确认已进入窗口并至少剩 **135 分钟**（沿用原 **50 分钟准备 + 85 分钟执行**的保守预算，不含排队及 runner 调度）。复用 r14 原 run/attempt `49961704500/1`、原 `inspect` 检查点、原 ZIP 字节哈希、旧 target 投影、原镜像 digest/平台及两份源码归档内容的等价核验；准备阶段不写 Azure、不启动 Job。仍上传一次不可变恢复 artifact（保留 90 天），绑定本次 Release/候选/说明/run/attempt、原证据和 target；同一 job 从上传步骤取得 artifact ID/digest，写入前重读并校验实际 ZIP 字节。使用同一 Environment 与 target，不再对齐两套配置；保持原 artifact 校验和恢复检查点格式。
+- **第一条 Azure 写入必须是可读回的恢复 `inspect`。** 执行入口仍要至少剩 **85 分钟**；完成 artifact 检查和现场复核后，在写恢复检查点前再检查该预算及 Release/审批绑定。必须确认原检查点未变、新恢复与日常水位不存在、四 App 停止且旧副本为零、keepalive 外壳与 Secret 名称符合预期、Job 模板和全量历史仅有精确的原成功预检，没有其他未确认写入。GitHub 步骤有界超时；阶段调度或检查耗时侵占写入预算时不写。保持 r14 有副作用步骤的窗口/剩余预算检查；最终水位也不在截止后写。对已提交但未收到结果的 Azure 请求，超时/取消不等于撤销。
+- **数据库与四 App 次序不变。** 先以原 backend digest 做当次 MySQL `preflight`，拿到唯一匹配的 `legacy_snapshot_unfenced` 回执，再确认四 App 停止零副本且 Job 历史恰为原、新两条成功预检；封门前再次检查可观测的停写条件、窗口及说明一致性。环境负责人继续维持旁路隔离。持 MySQL advisory lock 重做必要旧结构和未完成工作检查，封门成功后才允许升级；启动升级前再次校验窗口、说明和封门回执。迁移与目标 schema 验证通过后，按 API → worker → keepalive → web 更新，按原协议开门、核验首页、`/api/health` 和四 App digest/revision；保留原检查点并读回新 `verified` 与日常 `closed` 方可标为成功。不建新 App、不重建镜像、不增加备份、不修改业务或数据库迁移协议；原失败 Release 不被标记成成功。
+- **改期与失败不共用重试路径。** 未发布时可改草稿窗口；已发布后不得编辑原说明来续权。只有前次运行已终止且已证明未尝试写恢复检查点、未启动新 Job、未写 Azure 或数据库，并经完整现场与旧历史核对，才可保留原失败/过期记录，确认新窗口后以同一已验证 `C` 发布下一未占用的正式 Tag 并取得一次新的审批。典型情形是待审批取消、过期或明确停在只读准备。需要同时有受信 Actions 阶段结果和现场读回/审计证据；仅看“恢复 tag 不存在”不足。若首条 tag 写入已发出、结果未知、有额外 Job、存在恢复水位或任何副作用无法排除，则不论版本一律阻止另一次自动接管；保持现场、另行对账，不删除 tag、重放、`stamp`、倒退 schema 或启动不兼容旧镜像。Azure tags Merge 仍不是原子锁。
+
+### 3. 一次启用；改期和应用版本不再重绑
+
+- **只为本次新受信逻辑取一次新 SHA。** Dev 在同分支更新[受信工作流](../../.github/workflows/aca-bootstrap-trusted.yml)、[恢复脚本](../../scripts/azure/aca_bootstrap.py)、必要的[Release 校验](../../scripts/azure/release_gate.py)、[发布测试](../../tests/test_aca_release.py)和 [README](../../README.md#aca-existing-release)。批准、本机实现及独立验证后，经授权按现有受保护路径合入受信代码取得 `B`，正式 caller 暂不动。管理员在无排队/运行中的发布时，只给恢复用的 `aca-test-bootstrap` 配套精确 OIDC subject 与 `@B` 的联合凭据；保持现有 issuer/audience、repo/环境/Release 事件/受信 SHA 绑定、日志工作区和最小权限。读回新信任，撤除旧 bootstrap 信任且不影响日常身份；再经受保护 PR 让[唯一 caller](../../.github/workflows/aca-release.yml)固定调用 `B`，逐名映射含 `ACA_RELEASE_LOG_WORKSPACE_ID` 的既有列表，取得及核验 `C` 的 main push CI。不得以宽泛凭据过渡或并行启用两个入口。
+- **Graph 是一次配置条件，不是每次发布步骤。** 部署由 Actions 执行，不靠客户端。若 Dev 会话仍受 Entra 条件访问阻断，由获准管理员在 Azure Portal 或组织允许的会话配置和读回；应用可查不代表联合可信。真实 OIDC 交换及受限日志访问必须验证，且不在审批前申请目标 Azure 令牌或启动 Job。未有真实 `B` 不提前改信任。新窗口或仅应用版本变化不重绑 SHA；这次恢复成功后按原计划切到固定的**日常**受信工作流并撤除恢复专属权限，日常发布逻辑与审批不改。日常受信逻辑未来变化时才更新其信任。
+- **实际窗口不预承诺**：此前 09:57:45–13:57:45（北京时间）只是旧候选的环境授权记录。不能假定新实现与两次 main 合入、CI、真实配置均可赶上；如果准备就绪时剩余不足，确认新窗口后再发正式 Release，不拿旧授权、硬编码或缩减安全预算赶工。
+
+### 4. 验证映射与批准记录
+
+| 标准 | Dev / 独立 Test 必测；本轮静态评审不等于通过 |
+| --- | --- |
+| AC-07a、AC-08a、AC-09 | 托管 runner 或获准隔离场景核验一次 Environment 审批，待批/拒绝无 Azure 身份与写入；缺/旧审批、发起人自批、缺 Secret 或上级回退、错误 SHA/Environment/claims 均拒绝；草稿/预发布/Tag push/编辑不发布。注入事件说明与实时说明不符、批准后改说明，均不触及写入。 |
+| AC-03a、AC-11a、AC-13 | 固定时钟测窗前、截止、剩余恰好/少一秒于 135 和 85 分钟，以及只读验证耗掉 85 分钟门槛、预检后窗口失效。故障注入：超时/取消、晚到额外 Job、错误/重复/缺失回执、App 复活、部分 DDL、检查点写入不明，禁止后续阶段；已证明只读的过期 Release 可换新 Tag 同 `C`，任何已写或未知均拒绝，旧 run/Tag/原检查点不变。用获准专用 MySQL 脱离共享库验证锁、schema 与真实迁移，不以模拟替代。 |
+| AC-10a、AC-10b、AC-12 | 核验原镜像复用和来源摘要、新 Release 水位、目标 schema、门禁、首页/API、四 App digest/revision 和扩缩容；变更不重建资源或操作用户 Sandbox。维护期不可达、恢复后首页/API 是专项 Web 场景，随后做适用回归；日常水位和 AC-12 在其适用的发布中验证。 |
+
+**批准记录**：本对话用户（未提供姓名）于 **2026-12-18 10:51:49 +08:00** 在本对话回复“批准r15简化设计！”，明确批准上轮呈请的本文件 **r15 §§0–4**，范围为一次审批、Release 窗口和无副作用改期的一次性接管增量。结论：可交 `SDLCRole_Dev` 实施。本轮只更新批准状态，不改技术方案；设计批准不等于业务接受、实际维护窗口批准、当次 GitHub Environment 批准、Git/配置变更或发布授权。
+
+**开发交接**：沿用 §0 的原工作目录和分支，以[已确认需求 r17](../requirements/req-aca-cloud-deployment.md)和本节 [r15](#r15-simplified-inspect-recovery)为输入，按 §3 的现有工作流、脚本、测试和 README 影响面实施，并按上表逐项验证后交独立 Test。保留现有固定窗口候选的历史证据及无关改动，不以旧通过结果签署 r15。真实 OIDC、现场状态、专用 MySQL、新鲜预检、业务接受及环境批准仍是后续验证和发布条件，不阻塞本机使用合成配置实施。本轮未改产品或测试、GitHub 环境或 Azure 配置，也未发布或执行迁移。
+
+**Issue 同步**：MCP 读回 #1 和阶段讨论；未发现 MCP 评论写入工具，按本任务既有 `gh` 评论授权同步，已用 MCP 读回 [r15 待批准摘要](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7828467002)及[批准和 Dev 交接](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7828513236)。未改正文、状态或标签。
+
+## r14：`v0.1.3` 的 `inspect` 一次性接管（已批准）
+
+### 0. 状态和决定
+
+- **任务与输入**：`aca-cloud-deployment`、[#1](https://github.com/JumpStarGroup/copilot_sandbox/issues/1)，沿用本工作目录及分支 `agents/aca-actions-existing-env`；本机代码 HEAD `ed7360ded48b0a9a1b4a003eff5b16f4eb8e7e24`，远端已合入修复的 main `2447799994bf2eb6c5767c61371af4236fca7618`，保留未提交 Dev 记录。依据[需求 r17](../requirements/req-aca-cloud-deployment.md)、已批准 r13、本文件下述接管条款、[Dev 接管交接](../development/dev-aca-cloud-deployment.md#2026-12-17-1935-0800恢复执行前完成只读对账)及[只读对账](../evidence/aca-cloud-deployment/dev-inspect-reconcile-20261217-1935/validation.txt)。适用 AC-07a/08a/09/10a/10b/11a/03a/13，AC-12 仍须后续真实验证。
+- **人类决定**：用户于 2026-12-14 18:10 明确允许首次接入直接停旧 API/worker，即使可能中断在途操作；此决定替代 r13 中首次接入先等待旧 worker 优雅排空的顺序，**不允许忽略未完成或结果未知的数据库记录、外部操作和其他写入者**，不改变日常发布协议。用户于 2026-12-17 19:31 授权执行修复，其后要求本次接管设计定稿及审批；这不是对尚未展示的本版具体设计作出的批准，也不是新候选的两次 Environment 审批。
+- **本版状态**：r14，2026-12-17，`SDLCRole_Architect`，**已获人类批准，可交 Dev 实施**。适用于下述精确的这一次故障，成功后必须移除/停用一次性接管入口；不改变已确认的业务范围，不另建任务。原 r13 与 r12 中未被本节明确替代的安全门禁继续有效。设计批准、独立 Test、业务接受、实际维护窗口与部署批准分别留证。
+- **环境窗口**：用户于 2026-12-17 19:44:13 +08:00 确认“当前到晚上9点”可更新，即本次窗口 `2026-12-17T11:44:13Z` 至 `2026-12-17T13:00:00Z`；候选窗口须受此范围约束。不得由此推定 Environment 已获批准。若实际步骤所需预算超过剩余窗口，必须停止并重新确认；过期后须更新固定窗口实现并重新独立验证。
+- **窗口延长（仅更新操作授权时间）**：用户于 2026-12-17 20:21 +08:00 表示窗口延至“12点”；按北京时间 2026-12-18 00:00 解读，截止为 `2026-12-17T16:00:00Z`，原开始时间仍为 `2026-12-17T11:44:13Z`。因此仅把获准操作窗口上限延至该 UTC 时刻；r14 技术设计、50/85 分钟预算、两次当次 Environment 审批、独立验证及现场对账门禁不变。此人类窗口决定不是 Environment 审批、业务接受或云端写入授权。
+- 本版不修改产品/测试代码、不执行迁移、部署、GitHub/Azure 配置或启动应用。已按授权读 #1 正文及相关评论；正文为历史首发范围，以本机 r17 和上述更新决定为准。GitHub MCP 未发现 `add_issue_comment`；用户明确授权后以 `gh` 补发了 [r14 阶段评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7804849814)。
+
+### 1. 精确现状与恢复原则
+
+19:35 的只读证据：不可变 `v0.1.3` 的 run `49961704500`、attempt `1`、候选 `d25acbad8e5725cf33b1c6820a4c4d691e19abb3` 固定调用旧受信 SHA `b2cb0e73c30c0362acd56450114e497209f2c62f`；`bootstrap-checkpoint` 为原 run 的 `inspect`，原 artifact ZIP 字节哈希与检查点一致。四 App 当时停止且零副本、旧三 App 的镜像和配置指纹与原清单一致，keepalive 外壳已存在；所见唯一后续 Job 是成功的只读 `preflight`。日志查询的工作区端点修复已合入 #23，main CI 已通过，但旧 run 不会加载该修复。**这些是当时的观察，不证明当前数据库或外部操作仍安全**。
+
+本版只接管上述原 run/attempt/候选、原 `inspect` 及其原清单，不接管 `fence`、`upgrade` 或其他任意状态。旧 Release、Tag、run、原清单和原 `bootstrap-checkpoint` 的值原样保留。另以 web App 的 `bootstrap-recovery-checkpoint` tag 记录新运行的进度，不删除原 tag、不把旧阶段改为 `images` 或 `retryable`。状态不符、原 artifact 过期/缺失、执行历史不完整、结果未知、现场配置不一致或出现其他写入者即阻断；不扩大为通用人工重置工具。
+
+### 2. 候选、构件与证据绑定
+
+1. **新候选和固定受信代码**：采用新的正式 Release，版本建议 `v0.1.4`，实际使用前检查 Git tag、Release 和受保护规则，确认未占用且高于 `v0.1.3`；否则由发布负责人确定唯一更高版本并在受信代码中固定。Release 的维护说明写清这是恢复、原失败 run、源 `0004_pat_credential`、目标 `0009_keepalive_rules`、停机影响及明确 UTC 窗口。用户当前确认的授权窗口为 `2026-12-17T11:44:13Z` 至 `2026-12-17T16:00:00Z`；恢复候选中的窗口必须完全位于该范围。该窗口过期后，不能仅修改 Release 说明延长授权，须重新确认窗口并更新受信代码/候选、取得新的 SHA 且重新独立验证。保持现有 `candidate()` 对 immutable Release、Tag→commit、受保护 main 祖先、该 commit 的 main push CI 两项必需 jobs 的验证。只接受事先审阅固定的单个接管版本，不增加用户输入 SQL、资源、原 run、镜像或任意命令的能力。
+2. **保留原镜像，不重新构建冒充**：原 run 已在第一次审批后构建并绑定 backend/web 两个不可变 digest；本次使用这两个原 digest，不重复 push/build，也不重新创建 keepalive 外壳。本次新 Release commit 与原候选不同，只允许发布控制及文档等不进入镜像的变更。受信脚本分别对原候选和新候选使用现有 `archive_context` 的相同固定允许列表生成 Git archive，比较最终每个归档条目的路径、类型、权限和实际内容哈希（忽略 tar 时间戳，考虑 Git attributes 展开），并拒绝任何构建内容差异。现有 `main` 的跟踪文件在这些根路径上静态无差异，但**不代替运行时比较**。两个原 digest 必须在批准的原 ACR/原 repository 仍存在，读回并验证 `linux/amd64`；缺失、权限不足或不同则停，不重建、不改 tag。记录“新 Release commit、原候选 commit、共用源内容、原 run/digest”，不声称新 commit 是原镜像的实际构建提交。若需要包含新的应用功能，另行设计并审批，不能静默扩大本次恢复。
+3. **原清单的验证**：用受信 GitHub API 验证原 run、attempt、事件、失败结论、固定 workflow 和原 immutable Release/Tag；读取 web 原检查点并核对完整原候选、run/attempt、`inspect` 和 manifest digest。按原 run/artifact 名称从 GitHub 下载 ZIP，要求唯一、未过期，实际 ZIP 字节 SHA-256 与原检查点相同、文件名/数量/大小受限，再校验原协议、候选、run/attempt、旧说明 hash、两个镜像 digest、三 App 基线及配置指纹。原 manifest 的 `target` 使用**旧版字段投影**核验：从新 target 中仅排除 `github_environment_id`、`oidc_subject` 和新加的 `log_workspace`，并按原函数加入 keepalive identity；不得把新字段加入旧哈希后称不匹配或跳过目标校验。随后单独核验新工作区 customer ID、路由、受限 RBAC，计算包含它的新 target 指纹。
+4. **新恢复清单**：第一次审批后，受信 job 只读复核上述证据，上传新 run 的不可变 artifact `aca-bootstrap-recovery-<attempt>`，包含协议版本、新 Release ID/Tag/SHA、run/attempt、新说明 hash、新 target 指纹、原完整 checkpoint 值及原 run/attempt/候选/旧说明 hash、原 artifact ID 和 ZIP digest、两个原镜像 digest、原三 App digest/指纹，以及源码归档内容相同的验证结果。只允许固定 schema，不能包含凭据、主机名或资源 ID；标识和指纹可以保存但不输出原始 Azure 响应。第二次审批后的 job 通过当前 run 的 GitHub artifact ID、名称、未过期状态、服务端 digest 及实际 ZIP 字节 hash 重新校验，并独立重验原清单、目标、配置、源码和镜像；不得信任从候选代码传入的任意构件。新 artifact 保存期限至少覆盖窗口和对账，原 artifact 缺失则本方案阻断。
+
+### 3. 安全切换与审批
+
+- 一次性接管仍走唯一正式 `release: published` caller，受信工作流使用共享并发组 `aca-test-release`、`cancel-in-progress: false`、`queue: max`。**环境锁不等于 Azure 锁**：环境负责人须确认并维持唯一获准写入路径，禁止并行手工发布、旧 run 重跑、外部 DB 写入和其他控制器；tag 的读取后 Merge 不是原子 CAS。若无法证实独占或 ARM/Job 终态，停止，不声称靠 tag 已实现互斥。
+- 当前设计获批准后，先完成本机实现及独立验证；经对应授权，以受保护 PR 合入接管受信工作流和脚本，保留当前唯一 caller 不变，取得实际 main 合并 SHA `B`。独立验证通过后才配置下述两个 Environment 和新信任，再经另一受保护 PR 将唯一 caller 指向 `B` 并逐名映射工作区 Secret，取得候选 `C`；核对 **C** 的 main push CI，不能用 B 或 PR CI 代替。`B` 应是包含本次接管代码的实际合并 SHA，不是 #23 的 SHA `244779...`。在 Release 发布前，确认无排队/运行中的发布、旧流程已停用；有待对账历史不删除或改写。
+- 获准管理员在两个 Environment 各自配置 `ACA_RELEASE_LOG_WORKSPACE_ID` 为实际接收该 ACA 环境日志的工作区 **customerId GUID**，不填数据库 URL、资源共享密钥或凭据。保留现有日志表/环境/Job/容器条件化 RBAC；在获准隔离验证中以等效受限身份验证目标回执可读、无关行和表不可读。原隔离探针是已有证据，不能代替新配置的真实 OIDC 交换；真实发布身份须在各次 Environment 审批之后核验 OIDC，第二次审批后的新鲜预检再验证实际目标回执可读，不提前启动正式 Job。不以新增广泛 Reader 或移除 ABAC 凑通过。禁止仓库/组织同名 Secret 回退，复用无 Environment 的候选守卫；两个 Environment 的 target 指纹必须一致，GitHub 环境 ID 与 subject 按各自上下文分别验证。
+- 管理员在修复登录后重新核验两个 Environment 原 OIDC subject，分别切到严格绑定 repo、`environment`、`event_name:release` 和受信工作流 `@B` 的两条凭据及相应 Environment subject；issuer/audience 保持原协议，不建立宽泛的备用信任。先禁止旧写入入口并确认无在途 run，再切换并读回，撤销旧 SHA 联合信任；失败即保持发布不可执行，不在审批或运行期间变更。当前 Entra 读取返回 `TokenCreatedWithOutdatedPolicies`，这是**真实环境配置前置条件**，不阻碍本机使用合成配置开发/测试；不读取或输出 Azure/GitHub Secret 值。
+- 新 Release 先进入 `aca-test`，独立 reviewer 审核说明和候选后填写 `approve <新 run>/<新 attempt>`；第一次审批之后仅允许只读 Azure/ACR、GitHub artifact 写入及摘要，不允许 Job start、数据库、App 或 Azure tag 写。第二 Environment `aca-test-bootstrap` 在新 artifact 就绪后由具名 reviewer 单独批准并填写相同的当前 run/attempt；该 reviewer 不得是发布/触发者。第二 job 必须重核**两次针对新 attempt 的批准**、所有保护、Release/notes 和新鲜窗口；旧 run 的批准不可复用。用户或环境负责人须在该 Release 说明中提供明确 UTC 起止，并在执行前重新确认；已过去的“今天下午”不自动延长。
+
+### 4. 接管状态机与数据一致性
+
+**第一次审批后的只读阶段**：在 Release window 至少保留 prepare Job 的 50 分钟执行预算后，核对原检查点和原清单；检查未存在 `release-checkpoint` 或本任务 `bootstrap-recovery-checkpoint`，web 有足够 Azure tag 容量且保留所有无关 tag；检查原三 App 真实配置/镜像与原指纹、完整 revision 分页均 `Stopped` 且零副本；检查 keepalive 外壳原 run tag、原 backend digest、专用身份、无 ingress、停止零副本及 `app-database-url` 的**名称元数据**，不读值、不按新 run 重建外壳；检查 Job 为固定安全模板、执行列表完整且均终态，并对账原 Job 的 `preflight` 命令、参数、镜像和成功结果。此前及其后任何非本次可证明的 Job/ARM 写入均交环境负责人对账，不能简单只看最新一条。随后写入上节新恢复 artifact，不写 Azure。
+
+**第二次审批之后，首次有副作用前**：先确保窗口至少保留完整 complete Job 的 85 分钟执行预算，不足时在任何 Azure 写入前阻断；重做上一段全部只读校验、独立人工对账外部操作终态和全部旁路写入者隔离，并检查新/旧 artifact、两个环境 target、固定工作流与本次窗口预算。随后原 `bootstrap-checkpoint` 保持不变，在 `bootstrap-recovery-checkpoint` 写入并读回一个使用现有 v2 `Checkpoint` 编码的 `inspect`：候选为**新** Release、run/attempt 为**新** run/attempt、manifest digest 为新恢复 artifact ZIP digest。首次创建前必须确认该 tag 不存在；每次推进前必须同时读回原 tag 与当前恢复 tag 原值，失败/结果未知即停。该 tag 不是并发锁，仍依赖上述唯一写入路径。新 artifact 绑定原 checkpoint，避免旧记录被替换后冒用。
+
+恢复 `inspect` 已持久化且读回后，用原 backend digest 启动一次固定 `backend.cloud_release preflight <新run>-<新attempt>-preflight <新候选SHA>`；验证 Job 资源/执行 ID、镜像、命令、参数和终态，并通过受限工作区查询唯一对应回执：`action=preflight`、`correlation` 精确匹配本次、`source=0004_pat_credential`、`target=0009_keepalive_rules`、`result=legacy_snapshot_unfenced`。无行按现有上限等待，403/多行/不符/超时均失败关闭。此 Job 在同一数据库连接读取源结构、门禁表缺失及所覆盖的在途记录；**快照不证明外部操作均结束**。回执后再次确认四 App 停止零副本、Job 无其他执行及旁路写入隔离。
+
+只有上述全部条件同时满足，才依次持久化 `fence`、启动原 backend digest 的 `bootstrap`，读取精确 `bootstrap_fenced` 回执；该动作在同一 MySQL 连接持 advisory lock 重做 `legacy_preflight` 后建门禁并 `drain → fence`。再持久化 `upgrade`，调用原 digest 的 `upgrade`，以新 run 和新候选 SHA 作为统一 owner，在锁内校验 `fenced`、源 schema、在途和目标后迁移到 `0009_keepalive_rules`。Job 成功必须有唯一精确的源/目标/result/gate 回执；DDL 隐式提交，不能以进程退出替代结构核验。
+
+成功后按原 r13 的 **API → worker → keepalive → web** 顺序记录 `update-*`/`start-*`、定向更新允许字段、使用原 digest、核验新 run revision 和实际健康；保留原 Secret/身份/网络，不发送 Sandbox 命令。四 App 就绪后记录 `reopen`，以同一新 owner 开门并读回 `open`，再记录 `verify`，验证首页、`/api/health`、四 App、目标 schema 和 digest。最后仅在原 `bootstrap-checkpoint` **仍与原值完全相同**、恢复状态/清单及日常 tag 均符合预期时，在一次 tags Merge 中写入恢复 tag `verified` 和带**新 Release 真实水位**的日常 `release-checkpoint=closed`，保留原 tag 和所有无关 tag；逐项读回。Azure Merge 非原子锁或其返回未知不等于成功，必须以实测结果对账，不自动重写。最终摘要明确原 `inspect` 是历史失败记录，新恢复 `verified` 与日常水位才是本次结果；旧 `v0.1.3` 保持失败。
+
+**重入与失败**：新 run 任一步失败、取消或重跑时，不因已存在 `inspect`、`fence`、`upgrade`、`update-*`、`reopen`、`verify` 或 `verified` 自动再次调用写 Job 或应用操作；拒绝自动续跑并保留现场。恢复 tag 已写但 Job start 结果未知时当作 Job 可能已执行；查完整 Job/ARM 终态与数据库实际结构，无法证明即停。`bootstrap` 建表、迁移或开门结果未知/部分 DDL 时保持入口不可达，不清租约/门闩、不 `stamp`、不重放、不自动降级或启动不兼容旧镜像。新 artifact 未上传或校验失败时不写 tag。选择恢复旧站须另获批准并先证明无 DDL、旧镜像兼容现有 schema 和旧工作/外部副作用终态；这不是本方案自动步骤。需要再次对账时，另提受限恢复设计，不增设 `retryable` 万能入口。
+
+### 5. 验证映射、发布和交接
+
+| 标准/风险 | Dev 和独立 Test 应验证的行为；下列为计划，不是通过证据 |
+| --- | --- |
+| AC-07a/08a/09 | 仅固定新正式版本/CI/caller/SHA 可执行；两次新 attempt 独立审批和真实 claims；第一审批前无 Azure token、Job、tag 或镜像写，第二审批前无 Job、Azure tag/DB/App 写。缺工作区、上级同名 Secret、错误 subject、旧 attempt 和额外工作流全部拒绝。 |
+| AC-10a/10b/13 | 原 ZIP 字节哈希、旧字段投影、新清单、源码归档条目和 ACR digest/平台逐项核对；原或新 Release、run、artifact、target、shell、fingerprint、workspace、schema 任一变化拒绝。新 Release 指向新 commit，但必须展示复用原候选构建出的镜像，不伪造构建来源；最终四 App/digest/revision、首页和 API 健康与新版本水位一致。 |
+| AC-03a/11a | 旧 run 仍为 `inspect`、原 tag 不被覆写；并发、其他写入者、非终态/缺页/额外执行、非零副本、Job start 未知、延迟/重复/错误回执、失败/取消、窗口耗尽、空清单、tag 冲突与读回未知均阻断；锁竞争、部分 DDL、已有门禁/错误结构/未完业务和重跑不得触发后续写入。MySQL 专用隔离库验证原镜像的 preflight→bootstrap→upgrade→reopen 与故障注入；未提供专用库时明确未测。 |
+| 安全及隔离 | 以合成 artifact/不同字段顺序检查旧投影和新字段绑定；独立 GitHub runner 验证两个 Environment 的 Secret 注入、仓库同名回退被拒、精确 OIDC 及审批；获准的受限日志身份验证目标行可读、无关表和行不可读；验证不调用 `listSecrets`、不覆盖原 Secret/身份/网络、不输出敏感内容。 |
+| 用户可见和兼容 | 维护期首页/API 可能不可达而非假成功；专项 Web 验证入口不可达/恢复后首页和 API，再执行适用 Web 回归。失败的旧 Release 保留，日常下一版本读取新 `closed` 水位，不能在恢复完成前切日常 caller；旧客户端收到真实失败，不自动重试非幂等请求。 |
+
+**变更位置**：Dev 在现有 [bootstrap 工作流](../../.github/workflows/aca-bootstrap-trusted.yml)、[bootstrap 控制脚本](../../scripts/azure/aca_bootstrap.py)、[发布/回执公共逻辑](../../scripts/azure/aca_release.py)、[Release 校验](../../scripts/azure/release_gate.py)、[现有测试](../../tests/test_aca_release.py) 和 [README](../../README.md) 中按需最小实现；不改 `backend.cloud_release` 的业务/迁移协议或普通发布语义。恢复最终检查点必须专用实现，不能调用假定原 bootstrap checkpoint 属于新 run 的原 `finish_checkpoints`。`assert_shell` 应显式核验**原** run，而非用新 run 替代或取消该检查。每次新外部操作前用新恢复 tag，而不是改旧 tag；保持错误明确、不暴露秘密。
+
+**发布准备与回滚**：Dev 用实际 `B`、`C`、新 Release/run/attempt、原与新 artifact digest、固定镜像 digest、维护 UTC 和环境授权填充发布记录；独立 Test 审核当前变更及真实审批/日志边界；人类提供业务接受与环境批准。成功后经受保护 PR 切到日常工作流并核对日常 OIDC，撤销 bootstrap/恢复信任和不再需要的临时权限；在此之前不得进行日常 Release。应用回退不自动回退数据库；迁移后旧镜像兼容性未知时不得启动旧版，PaaS 数据恢复需要另行授权。
+
+**批准记录**：本次对话用户（未提供姓名）于 **2026-12-17 19:50:56 +08:00** 在本对话回复“批准 `r14 接管设计`！快！！！”；批准范围为本文件 r14 §0–5 所述的一次性接管设计，结论为批准并可交 `SDLCRole_Dev` 实施。本次仅更新批准记录，不改动技术方案。真实环境仍需独立测试、环境负责人对账、有效维护窗口和双审批；只在当次预检通过后才允许迁移。已同步 [Issue #1 批准与交接评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7805007441)。
+
 ## r13：首次遗留环境接入也通过 GitHub Actions（已批准）
 
 ### 0. 状态、范围与依据

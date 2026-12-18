@@ -49,6 +49,7 @@ jobs:
     outputs:
       commit: ${{ steps.candidate.outputs.sha }}
       notes: ${{ steps.candidate.outputs.notes }}
+      mode: ${{ steps.candidate.outputs.mode }}
       trusted: ${{ steps.trust.outputs.sha }}
     steps:
       - name: Resolve fixed called workflow
@@ -115,6 +116,7 @@ jobs:
   recovery:
     name: Verify evidence and recover the ACA deployment
     needs: candidate
+    if: needs.candidate.outputs.mode == 'recovery'
     environment: aca-test-bootstrap
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -205,3 +207,99 @@ jobs:
           ACA_RELEASE_MYSQL_HOST: ${{ secrets.ACA_RELEASE_MYSQL_HOST }}
           ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID: ${{ secrets.ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID }}
         run: python3 trusted/scripts/azure/aca_bootstrap.py recovery-complete --original-dir original-candidate
+
+  continuation:
+    name: Verify the failed recovery and continue the ACA deployment
+    needs: candidate
+    if: needs.candidate.outputs.mode == 'continuation'
+    environment: aca-test-bootstrap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+      id-token: write
+    env:
+      AZURE_EXTENSION_USE_DYNAMIC_INSTALL: 'no'
+      AZURE_CORE_COLLECT_TELEMETRY: 'false'
+      AZURE_CORE_ONLY_SHOW_ERRORS: 'true'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: JumpStarGroup/copilot_sandbox
+          ref: ${{ needs.candidate.outputs.trusted }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: JumpStarGroup/copilot_sandbox
+          ref: ${{ needs.candidate.outputs.commit }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: JumpStarGroup/copilot_sandbox
+          ref: d25acbad8e5725cf33b1c6820a4c4d691e19abb3
+          path: original-candidate
+          persist-credentials: false
+      - name: Validate incident evidence and inspect with the failed run owner
+        id: inspect
+        timeout-minutes: 50
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/aca-continuation-azure
+          GH_TOKEN: ${{ github.token }}
+          APPROVAL_CANDIDATE_SHA: ${{ needs.candidate.outputs.commit }}
+          APPROVAL_NOTES_HASH: ${{ needs.candidate.outputs.notes }}
+          TRUSTED_WORKFLOW_SHA: ${{ needs.candidate.outputs.trusted }}
+          ACA_RELEASE_GITHUB_ENVIRONMENT_ID: ${{ vars.ACA_RELEASE_GITHUB_ENVIRONMENT_ID }}
+          ACA_RELEASE_AZURE_CLIENT_ID: ${{ secrets.ACA_RELEASE_AZURE_CLIENT_ID }}
+          ACA_RELEASE_AZURE_TENANT_ID: ${{ secrets.ACA_RELEASE_AZURE_TENANT_ID }}
+          ACA_RELEASE_OIDC_SUBJECT: ${{ secrets.ACA_RELEASE_OIDC_SUBJECT }}
+          ACA_RELEASE_ACA_ENVIRONMENT_ID: ${{ secrets.ACA_RELEASE_ACA_ENVIRONMENT_ID }}
+          ACA_RELEASE_REGISTRY_ID: ${{ secrets.ACA_RELEASE_REGISTRY_ID }}
+          ACA_RELEASE_MIGRATION_JOB_ID: ${{ secrets.ACA_RELEASE_MIGRATION_JOB_ID }}
+          ACA_RELEASE_LOG_WORKSPACE_ID: ${{ secrets.ACA_RELEASE_LOG_WORKSPACE_ID }}
+          ACA_RELEASE_API_ID: ${{ secrets.ACA_RELEASE_API_ID }}
+          ACA_RELEASE_WORKER_ID: ${{ secrets.ACA_RELEASE_WORKER_ID }}
+          ACA_RELEASE_KEEPALIVE_ID: ${{ secrets.ACA_RELEASE_KEEPALIVE_ID }}
+          ACA_RELEASE_WEB_ID: ${{ secrets.ACA_RELEASE_WEB_ID }}
+          ACA_RELEASE_MYSQL_HOST: ${{ secrets.ACA_RELEASE_MYSQL_HOST }}
+          ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID: ${{ secrets.ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID }}
+        run: python3 trusted/scripts/azure/aca_bootstrap.py continuation-prepare --original-dir original-candidate
+      - name: Save one-time continuation evidence
+        id: continuation
+        timeout-minutes: 10
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aca-bootstrap-continuation-${{ github.run_attempt }}
+          path: aca-bootstrap-continuation.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 90
+      - name: Revalidate evidence and continue recovery
+        timeout-minutes: 85
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/aca-continuation-azure
+          GH_TOKEN: ${{ github.token }}
+          TRUSTED_ARTIFACT_ID: ${{ steps.continuation.outputs.artifact-id }}
+          TRUSTED_ARTIFACT_DIGEST: ${{ steps.continuation.outputs.artifact-digest }}
+          TRUSTED_INSPECT_EXECUTION: ${{ steps.inspect.outputs.inspect_execution }}
+          APPROVAL_CANDIDATE_SHA: ${{ needs.candidate.outputs.commit }}
+          APPROVAL_NOTES_HASH: ${{ needs.candidate.outputs.notes }}
+          TRUSTED_WORKFLOW_SHA: ${{ needs.candidate.outputs.trusted }}
+          ACA_RELEASE_GITHUB_ENVIRONMENT_ID: ${{ vars.ACA_RELEASE_GITHUB_ENVIRONMENT_ID }}
+          ACA_RELEASE_AZURE_CLIENT_ID: ${{ secrets.ACA_RELEASE_AZURE_CLIENT_ID }}
+          ACA_RELEASE_AZURE_TENANT_ID: ${{ secrets.ACA_RELEASE_AZURE_TENANT_ID }}
+          ACA_RELEASE_OIDC_SUBJECT: ${{ secrets.ACA_RELEASE_OIDC_SUBJECT }}
+          ACA_RELEASE_ACA_ENVIRONMENT_ID: ${{ secrets.ACA_RELEASE_ACA_ENVIRONMENT_ID }}
+          ACA_RELEASE_REGISTRY_ID: ${{ secrets.ACA_RELEASE_REGISTRY_ID }}
+          ACA_RELEASE_MIGRATION_JOB_ID: ${{ secrets.ACA_RELEASE_MIGRATION_JOB_ID }}
+          ACA_RELEASE_LOG_WORKSPACE_ID: ${{ secrets.ACA_RELEASE_LOG_WORKSPACE_ID }}
+          ACA_RELEASE_API_ID: ${{ secrets.ACA_RELEASE_API_ID }}
+          ACA_RELEASE_WORKER_ID: ${{ secrets.ACA_RELEASE_WORKER_ID }}
+          ACA_RELEASE_KEEPALIVE_ID: ${{ secrets.ACA_RELEASE_KEEPALIVE_ID }}
+          ACA_RELEASE_WEB_ID: ${{ secrets.ACA_RELEASE_WEB_ID }}
+          ACA_RELEASE_MYSQL_HOST: ${{ secrets.ACA_RELEASE_MYSQL_HOST }}
+          ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID: ${{ secrets.ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID }}
+        run: python3 trusted/scripts/azure/aca_bootstrap.py continuation-complete --original-dir original-candidate
