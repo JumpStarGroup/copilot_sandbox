@@ -22,12 +22,7 @@ MANIFEST = "aca-bootstrap-images.json"
 RECOVERY_MANIFEST = "aca-bootstrap-recovery.json"
 OLD_APPS = ("api", "worker", "web")
 FIRST_TAG = "v0.1.3"
-RECOVERY_TAG = "v0.1.4"
-AUTHORIZED_WINDOW = (
-    datetime(2026, 12, 17, 11, 44, 13, tzinfo=timezone.utc),
-    datetime(2026, 12, 17, 16, 0, 0, tzinfo=timezone.utc),
-)
-PREPARE_BUDGET_SECONDS = 50 * 60
+PREPARE_BUDGET_SECONDS = 135 * 60
 COMPLETE_BUDGET_SECONDS = 85 * 60
 SOURCE = "0004_pat_credential"
 TARGET = "0009_keepalive_rules"
@@ -147,7 +142,9 @@ class BootstrapAzure(release.Azure):
                 or release.KEY in {key.casefold() for key in tags}):
             raise ReleaseError("bootstrap_recovery_checkpoint_conflict")
         run, attempt = run_identity()
-        if (current.selected.tag != RECOVERY_TAG or current.run != run or current.attempt != attempt
+        if (current.selected.version <= release.Candidate(FIRST_TAG, ORIGINAL_SHA, "1").version
+                or current.run != run or current.attempt != attempt
+                or attempt != "1"
                 or current.manifest_attempt != attempt
                 or current.selected.sha != os.environ["APPROVAL_CANDIDATE_SHA"]
                 or not current.manifest_digest or not release.DIGEST.fullmatch(current.manifest_digest)):
@@ -582,8 +579,7 @@ def recovery_prepare(az, selected, plan, run, attempt, candidate_dir, original_d
     Path(RECOVERY_MANIFEST).write_text(
         json.dumps(recovery, sort_keys=True, separators=(",", ":")), encoding="utf-8")
     summary(f"- Recovery evidence is read-only and bound to original run `{ORIGINAL_RUN}/{ORIGINAL_ATTEMPT}`. "
-            f"Original immutable digests retained; candidate source context matched. Review `approve {run}/{attempt}` "
-            "in `aca-test-bootstrap` only after independently reconciling all external writers.")
+            "Original immutable digests retained; candidate source context matched.")
 
 
 def read_recovery_manifest(az, original, selected, *, run, attempt, notes_hash, expected_id, expected_digest):
@@ -668,18 +664,23 @@ def recovery_complete(az, selected, plan, run, attempt, candidate_dir, original_
     if digests != old_document["digests"]:
         raise ReleaseError("bootstrap_recovery_image_digest_mismatch")
 
+    if not all(az.stopped_legacy(name) for name in (*OLD_APPS, "keepalive")):
+        raise ReleaseError("legacy_processes_restarted")
+    az.assert_execution_history((original_execution,))
+    check_recovery_authorization(selected, plan, COMPLETE_BUDGET_SECONDS)
     checkpoint = release.Checkpoint(
         "inspect", selected, run, attempt, attempt, manifest_digest=artifact_digest)
     az.record_recovery(original, None, checkpoint)
 
     def record(stage, budget=720):
         nonlocal checkpoint
-        plan.check_window(budget)
+        check_recovery_authorization(selected, plan, budget)
         checkpoint = az.record_recovery(
             original, checkpoint, replace(checkpoint, stage=stage, attempt=attempt))
 
     def job(stage, action, expected_result, source="", *, expected_executions=None):
         record(stage)
+        check_recovery_authorization(selected, plan, 720)
         correlation = f"{run}-{attempt}-{action}"
         execution_id, result = az.migration_execution(
             backend, action, correlation, selected.sha, source, expected_executions=expected_executions)
@@ -705,15 +706,18 @@ def recovery_complete(az, selected, plan, run, attempt, candidate_dir, original_
         "web" if name == "web" else "backend"]) for name in release.APPS}
     for name in release.APPS:
         record(f"update-{name}")
+        check_recovery_authorization(selected, plan, 720)
         az.configure(name, desired[name], f"r{run}-a{attempt}", client_id)
         if az.app_state(name) == "Stopped":
             record(f"start-{name}")
+            check_recovery_authorization(selected, plan, 720)
             az.lifecycle(name, "start")
         release.poll(lambda: az.ready(name, desired[name], run=run), 480, f"{name}_bootstrap_not_ready")
 
     az.assert_keepalive_config()
     az.probes()
     record("reopen")
+    check_recovery_authorization(selected, plan, 720)
     result = az.migration(backend, "reopen", f"{run}-{attempt}-reopen", selected.sha, TARGET)
     if (result["result"], result["source"], result["target"], result["gate"]) != (
             "opened", TARGET, TARGET, "open"):
@@ -724,6 +728,7 @@ def recovery_complete(az, selected, plan, run, attempt, candidate_dir, original_
     recovered = replace(checkpoint, stage="verified", manifest_digest=None,
                         digests=(old_document["digests"]["backend"], old_document["digests"]["web"]))
     daily = release.Checkpoint("closed", selected, run, attempt, attempt)
+    check_recovery_authorization(selected, plan)
     az.finish_recovery(original, checkpoint, recovered, daily)
     summary("- One-time inspect recovery **verified**. Original v0.1.3 Release, run, manifest and checkpoint "
             "remain unchanged; the new daily watermark reflects this recovery Release.")
@@ -731,11 +736,33 @@ def recovery_complete(az, selected, plan, run, attempt, candidate_dir, original_
 
 def check_candidate():
     selected, plan = candidate()
-    if (selected.tag != RECOVERY_TAG or (plan.mode, plan.source, plan.target) != ("maintenance", SOURCE, TARGET)
-            or plan.window is None or plan.window[0] < AUTHORIZED_WINDOW[0]
-            or plan.window[1] > AUTHORIZED_WINDOW[1]):
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
+    notes = event["release"]["body"]
+    if not isinstance(notes, str) or hashlib.sha256(notes.encode()).hexdigest() != plan.notes_hash:
+        raise ReleaseError("bootstrap_release_notes_changed")
+    section = re.search(r"^## Migration and downtime[ \t]*\r?$\n(.*?)(?=^## |\Z)", notes, re.M | re.S)
+    markers = re.findall(r"^Recovery: ([^\r\n]*)\r?$", notes, re.M)
+    if (section is None or markers != [FIRST_TAG]
+            or re.findall(r"^Recovery: ([^\r\n]*)\r?$", section[1], re.M) != [FIRST_TAG]
+            or selected.version <= release.Candidate(FIRST_TAG, ORIGINAL_SHA, "1").version
+            or (plan.mode, plan.source, plan.target) != ("maintenance", SOURCE, TARGET)
+            or plan.window is None):
         raise ReleaseError("not_the_approved_bootstrap_release")
     return selected, plan
+
+
+def check_recovery_authorization(selected, plan, minimum_seconds=0):
+    current, current_plan = check_candidate()
+    run, attempt = run_identity()
+    if attempt != "1":
+        raise ReleaseError("bootstrap_recovery_rerun_not_allowed")
+    if (current != selected or current_plan != plan
+            or selected.sha != os.environ["APPROVAL_CANDIDATE_SHA"]
+            or plan.notes_hash != os.environ["APPROVAL_NOTES_HASH"]):
+        raise ReleaseError("approved_candidate_mismatch")
+    approval(run, attempt, os.environ["ACA_RELEASE_GITHUB_ENVIRONMENT_ID"],
+             maintenance=True, environment=COMPLETE_ENVIRONMENT)
+    plan.check_window(minimum_seconds)
 
 
 def prepared_summary():
@@ -831,22 +858,28 @@ def main():
             release.assert_no_caller_release_secrets(extra=("ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID",))
         selected, plan = check_candidate()
         run, attempt = run_identity()
+        if args.command in {"candidate", "recovery-prepare", "recovery-complete"} and attempt != "1":
+            raise ReleaseError("bootstrap_recovery_rerun_not_allowed")
         if args.command == "candidate":
+            start, end = plan.window
             summary(f"### One-time inspect recovery\n- Version `{selected.tag}`, commit `{selected.sha}`.\n"
-                    f"- Source schema `{SOURCE}` → `{TARGET}`; verify `approve {run}/{attempt}` "
-                    "in each protected Environment.")
+                    f"- Release ID `{selected.release_id}`; trusted workflow `{os.environ['TRUSTED_WORKFLOW_SHA']}`.\n"
+                    f"- Window `{start.isoformat()}` to `{end.isoformat()}`; "
+                    f"schema `{SOURCE}` → `{TARGET}`.\n"
+                    f"- Verify `approve {run}/{attempt}` in `aca-test-bootstrap` after reconciling "
+                    "external writers and prior operations.")
             output("GITHUB_OUTPUT", f"sha={selected.sha}\nnotes={plan.notes_hash}")
             return
         if (selected.sha != os.environ["APPROVAL_CANDIDATE_SHA"]
                 or plan.notes_hash != os.environ["APPROVAL_NOTES_HASH"]):
             raise ReleaseError("approved_candidate_mismatch")
-        environment = (COMPLETE_ENVIRONMENT if args.command in {"complete", "recovery-complete"}
+        environment = (COMPLETE_ENVIRONMENT if args.command in {"complete", "recovery-prepare", "recovery-complete"}
                        else release.ENVIRONMENT)
         phase = "target_config"
         target = release.release_target_from_environment()
         phase = "approval"
         approval(run, attempt, str(target["github_environment_id"]), maintenance=True, environment=environment)
-        if args.command in {"complete", "recovery-complete"}:
+        if args.command == "complete":
             first_environment = release.github(f"/environments/{release.ENVIRONMENT}")
             approval(run, attempt, str(first_environment["id"]), maintenance=True)
         plan.check_window()

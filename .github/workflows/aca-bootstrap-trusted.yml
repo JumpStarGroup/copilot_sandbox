@@ -96,6 +96,7 @@ jobs:
         id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
+          TRUSTED_WORKFLOW_SHA: ${{ steps.trust.outputs.sha }}
           ACA_RELEASE_AZURE_CLIENT_ID: ${{ secrets.ACA_RELEASE_AZURE_CLIENT_ID }}
           ACA_RELEASE_AZURE_TENANT_ID: ${{ secrets.ACA_RELEASE_AZURE_TENANT_ID }}
           ACA_RELEASE_OIDC_SUBJECT: ${{ secrets.ACA_RELEASE_OIDC_SUBJECT }}
@@ -111,15 +112,12 @@ jobs:
           ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID: ${{ secrets.ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID }}
         run: python3 trusted/scripts/azure/aca_bootstrap.py candidate
 
-  prepare:
-    name: Verify original inspect evidence and prepare recovery artifact
+  recovery:
+    name: Verify evidence and recover the ACA deployment
     needs: candidate
-    environment: aca-test
+    environment: aca-test-bootstrap
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
-    outputs:
-      artifact_id: ${{ steps.recovery.outputs.artifact-id }}
-      artifact_digest: ${{ steps.recovery.outputs.artifact-digest }}
+    timeout-minutes: 150
     permissions:
       contents: read
       actions: read
@@ -149,6 +147,7 @@ jobs:
           path: original-candidate
           persist-credentials: false
       - name: Verify original evidence and reused images
+        timeout-minutes: 50
         env:
           AZURE_CONFIG_DIR: ${{ runner.temp }}/aca-bootstrap-azure
           GH_TOKEN: ${{ github.token }}
@@ -172,6 +171,7 @@ jobs:
         run: python3 trusted/scripts/azure/aca_bootstrap.py recovery-prepare --original-dir original-candidate
       - name: Save inspect recovery evidence
         id: recovery
+        timeout-minutes: 10
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: aca-bootstrap-recovery-${{ github.run_attempt }}
@@ -180,46 +180,13 @@ jobs:
           overwrite: false
           retention-days: 90
 
-  complete:
-    name: Stop legacy services, migrate and publish four apps
-    needs: [candidate, prepare]
-    environment: aca-test-bootstrap
-    runs-on: ubuntu-24.04
-    timeout-minutes: 85
-    permissions:
-      contents: read
-      actions: read
-      deployments: read
-      id-token: write
-    env:
-      AZURE_EXTENSION_USE_DYNAMIC_INSTALL: 'no'
-      AZURE_CORE_COLLECT_TELEMETRY: 'false'
-      AZURE_CORE_ONLY_SHOW_ERRORS: 'true'
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: JumpStarGroup/copilot_sandbox
-          ref: ${{ needs.candidate.outputs.trusted }}
-          path: trusted
-          persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: JumpStarGroup/copilot_sandbox
-          ref: ${{ needs.candidate.outputs.commit }}
-          path: candidate
-          persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: JumpStarGroup/copilot_sandbox
-          ref: d25acbad8e5725cf33b1c6820a4c4d691e19abb3
-          path: original-candidate
-          persist-credentials: false
-      - name: Revalidate approvals and evidence, preflight and recover
+      - name: Revalidate approval and evidence, preflight and recover
+        timeout-minutes: 85
         env:
           AZURE_CONFIG_DIR: ${{ runner.temp }}/aca-bootstrap-azure
           GH_TOKEN: ${{ github.token }}
-          TRUSTED_ARTIFACT_ID: ${{ needs.prepare.outputs.artifact_id }}
-          TRUSTED_ARTIFACT_DIGEST: ${{ needs.prepare.outputs.artifact_digest }}
+          TRUSTED_ARTIFACT_ID: ${{ steps.recovery.outputs.artifact-id }}
+          TRUSTED_ARTIFACT_DIGEST: ${{ steps.recovery.outputs.artifact-digest }}
           APPROVAL_CANDIDATE_SHA: ${{ needs.candidate.outputs.commit }}
           APPROVAL_NOTES_HASH: ${{ needs.candidate.outputs.notes }}
           TRUSTED_WORKFLOW_SHA: ${{ needs.candidate.outputs.trusted }}

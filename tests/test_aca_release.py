@@ -58,7 +58,7 @@ def configure_release_environment(monkeypatch, target):
 
 @pytest.mark.parametrize(("caller_file", "trusted_file", "job", "extra", "mapping_count"), (
     ("aca-release.yml.example", "aca-release-trusted.yml", "publish", (), 3),
-    ("aca-release-bootstrap.yml.example", "aca-bootstrap-trusted.yml", "prepare",
+    ("aca-release-bootstrap.yml.example", "aca-bootstrap-trusted.yml", "recovery",
      ("ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID",), 3),
 ))
 def test_callers_pass_environment_secret_names_to_protected_steps_and_unscoped_guard(
@@ -138,37 +138,31 @@ def test_bootstrap_evidence_failure_reports_phase_without_payload(bootstrap_modu
     assert "synthetic-private-payload" not in str(error.value) + summary
 
 
-def test_bootstrap_accepts_only_the_fixed_recovery_release(bootstrap_module, monkeypatch):
+@pytest.mark.parametrize(("tag", "marker", "changed", "allowed"), (
+    ("v0.1.4", "Recovery: v0.1.3", False, True),
+    ("v0.1.5", "Recovery: v0.1.3", False, True),
+    ("v0.1.3", "Recovery: v0.1.3", False, False),
+    ("v0.1.4", "", False, False),
+    ("v0.1.4", "Recovery: v0.1.2", False, False),
+    ("v0.1.4", "Recovery: v0.1.3\nRecovery: v0.1.3", False, False),
+    ("v0.1.4", "Recovery: v0.1.3", True, False),
+))
+def test_bootstrap_recovery_release_is_bound_to_published_notes(
+        bootstrap_module, monkeypatch, tmp_path, tag, marker, changed, allowed):
     bootstrap = bootstrap_module
     from release_gate import cutover
-    from datetime import timedelta
-
-    def window_plan(start, end):
-        recovery_notes = notes(bootstrap.SOURCE, bootstrap.TARGET).replace(
-            "Window: 2026-01-01T09:00:00Z to 2099-01-01T10:00:00Z",
-            f"Window: {start.strftime('%Y-%m-%dT%H:%M:%SZ')} to {end.strftime('%Y-%m-%dT%H:%M:%SZ')}")
-        return cutover(recovery_notes)
-
-    start, end = bootstrap.AUTHORIZED_WINDOW
-    plan = window_plan(start, end)
-    selected = bootstrap.release.Candidate(bootstrap.RECOVERY_TAG, "a" * 40, "21")
+    body = notes(bootstrap.SOURCE, bootstrap.TARGET) + marker + "\n"
+    plan = cutover(body + ("changed" if changed else ""))
+    selected = bootstrap.release.Candidate(tag, "a" * 40, "21")
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"release": {"body": body}}), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, plan))
-    assert bootstrap.check_candidate() == (selected, plan)
-    monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, window_plan(start, end + timedelta(seconds=1))))
-    with pytest.raises(bootstrap.ReleaseError, match="not_the_approved_bootstrap_release"):
-        bootstrap.check_candidate()
-    monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, window_plan(start - timedelta(seconds=1), end)))
-    with pytest.raises(bootstrap.ReleaseError, match="not_the_approved_bootstrap_release"):
-        bootstrap.check_candidate()
-    monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, window_plan(
-        start + timedelta(minutes=5), end - timedelta(minutes=1))))
-    assert bootstrap.check_candidate()[0] == selected
-    monkeypatch.setattr(bootstrap, "candidate", lambda: (replace(selected, tag=bootstrap.FIRST_TAG), plan))
-    with pytest.raises(bootstrap.ReleaseError, match="not_the_approved_bootstrap_release"):
-        bootstrap.check_candidate()
-    monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))))
-    with pytest.raises(bootstrap.ReleaseError, match="not_the_approved_bootstrap_release"):
-        bootstrap.check_candidate()
+    if allowed:
+        assert bootstrap.check_candidate() == (selected, plan)
+    else:
+        with pytest.raises(bootstrap.ReleaseError, match="not_the_approved_bootstrap_release|bootstrap_release_notes_changed"):
+            bootstrap.check_candidate()
 
 
 def test_recovery_target_fingerprint_uses_old_projection_without_weakening_new_binding(bootstrap_module):
@@ -190,7 +184,7 @@ def test_recovery_manifest_binds_new_attempt_original_inspect_and_current_target
     original = bootstrap.release.Checkpoint(
         "inspect", original_candidate, bootstrap.ORIGINAL_RUN, bootstrap.ORIGINAL_ATTEMPT,
         bootstrap.ORIGINAL_ATTEMPT, manifest_digest="sha256:" + "d" * 64)
-    selected = bootstrap.release.Candidate(bootstrap.RECOVERY_TAG, "a" * 40, "21")
+    selected = bootstrap.release.Candidate("v0.1.4", "a" * 40, "21")
     document = {
         "protocol": 1, "candidate": asdict(selected), "run": "42", "attempt": "2",
         "notes": "b" * 64, "target": bootstrap.target_fingerprint(az.target, az.identity),
@@ -276,7 +270,7 @@ def test_bootstrap_recovery_checkpoint_preserves_original_and_unrelated_tags(
 
     az.arm = arm
     current = bootstrap.release.Checkpoint(
-        "inspect", bootstrap.release.Candidate(bootstrap.RECOVERY_TAG, "a" * 40, "21"),
+        "inspect", bootstrap.release.Candidate("v0.1.4", "a" * 40, "21"),
         "42", "1", "1", manifest_digest="sha256:" + "e" * 64)
     az.record_recovery(original, None, current)
     assert records[tag_path]["properties"]["tags"]["bootstrap-checkpoint"] == original.encode()
@@ -316,7 +310,7 @@ def test_bootstrap_recovery_final_watermark_preserves_original_and_unrelated_tag
         "inspect", gate.Candidate(bootstrap.FIRST_TAG, bootstrap.ORIGINAL_SHA, "10"),
         bootstrap.ORIGINAL_RUN, bootstrap.ORIGINAL_ATTEMPT, bootstrap.ORIGINAL_ATTEMPT,
         manifest_digest="sha256:" + "d" * 64)
-    selected = gate.Candidate(bootstrap.RECOVERY_TAG, "a" * 40, "21")
+    selected = gate.Candidate("v0.1.4", "a" * 40, "21")
     previous = gate.Checkpoint("verify", selected, "42", "1", "1", manifest_digest="sha256:" + "e" * 64)
     recovered = replace(previous, stage="verified", manifest_digest=None,
                         digests=("sha256:" + "f" * 64, "sha256:" + "1" * 64))
@@ -337,7 +331,7 @@ def test_bootstrap_recovery_final_watermark_preserves_original_and_unrelated_tag
     assert tags["keep"] == "value"
 
 
-@pytest.mark.parametrize(("phase", "budget"), (("prepare", 50 * 60), ("complete", 85 * 60)))
+@pytest.mark.parametrize(("phase", "budget"), (("prepare", 135 * 60), ("complete", 85 * 60)))
 def test_recovery_requires_full_job_window_before_cloud_reads(bootstrap_module, monkeypatch, phase, budget):
     from datetime import datetime, timedelta, timezone
     from release_gate import Cutover
@@ -352,6 +346,69 @@ def test_recovery_requires_full_job_window_before_cloud_reads(bootstrap_module, 
             bootstrap.recovery_prepare(az, None, plan, "42", "1", "", "")
         else:
             bootstrap.recovery_complete(az, None, plan, "42", "1", "", "")
+
+
+@pytest.mark.parametrize("budget", (135 * 60, 85 * 60))
+@pytest.mark.parametrize(("offset", "error"), (
+    (-1, "maintenance_window_not_open"),
+    (0, None),
+    (1, "maintenance_window_budget_insufficient"),
+    ("end", "maintenance_window_not_open"),
+))
+def test_recovery_window_exact_budget_boundaries(release_modules, monkeypatch, budget, offset, error):
+    from datetime import datetime, timedelta, timezone
+
+    _, gate = release_modules
+    start = datetime(2026, 12, 18, 1, 0, tzinfo=timezone.utc)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return start + timedelta(seconds=budget if offset == "end" else offset)
+
+    monkeypatch.setattr(gate, "datetime", FrozenDateTime)
+    plan = gate.Cutover("maintenance", "source", "target", "a" * 64,
+                        (start, start + timedelta(seconds=budget)))
+    if error:
+        with pytest.raises(gate.ReleaseError, match=error):
+            plan.check_window(budget)
+    else:
+        plan.check_window(budget)
+
+
+@pytest.mark.parametrize("change", ("valid", "notes", "candidate", "approval", "expired"))
+def test_recovery_rechecks_approval_and_candidate_before_each_write(
+        bootstrap_module, monkeypatch, change):
+    bootstrap = bootstrap_module
+    selected = bootstrap.release.Candidate("v0.1.4", "a" * 40, "21")
+    plan = bootstrap.cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
+    changed_plan = replace(plan, notes_hash="b" * 64)
+    monkeypatch.setattr(bootstrap, "check_candidate", lambda: (
+        replace(selected, tag="v0.1.5") if change == "candidate" else selected,
+        changed_plan if change == "notes" else plan))
+    monkeypatch.setenv("APPROVAL_CANDIDATE_SHA", selected.sha)
+    monkeypatch.setenv("APPROVAL_NOTES_HASH", plan.notes_hash)
+    monkeypatch.setenv("ACA_RELEASE_GITHUB_ENVIRONMENT_ID", "30")
+    if change == "expired":
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc)
+        plan = replace(plan, window=(now - timedelta(hours=2), now - timedelta(seconds=1)))
+        monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan))
+
+    def approval(run, attempt, environment_id, **kwargs):
+        assert (run, attempt, environment_id) == ("42", "1", "30")
+        assert kwargs == {"maintenance": True, "environment": "aca-test-bootstrap"}
+        if change == "approval":
+            raise bootstrap.ReleaseError("independent_approval_not_proven")
+
+    monkeypatch.setattr(bootstrap, "approval", approval)
+    if change == "valid":
+        bootstrap.check_recovery_authorization(selected, plan, 85 * 60)
+    else:
+        error = {"notes": "approved_candidate_mismatch", "candidate": "approved_candidate_mismatch",
+                 "approval": "independent_approval_not_proven", "expired": "maintenance_window_not_open"}[change]
+        with pytest.raises(bootstrap.ReleaseError, match=error):
+            bootstrap.check_recovery_authorization(selected, plan, 85 * 60)
 
 
 @pytest.mark.parametrize(("changed", "error"), (
@@ -460,11 +517,13 @@ def test_original_preflight_requires_exact_execution_and_historical_receipt(
 
 @pytest.mark.parametrize("history", ("exact", "extra_succeeded", "extra_failed", "wrong_id", "missing",
                                      "duplicate", "next_page", "early_extra", "late_extra",
-                                     "preflight_unknown", "wrong_receipt", "app_restarted"))
+                                     "preflight_unknown", "wrong_receipt", "app_restarted",
+                                     "budget_before_inspect", "notes_before_inspect",
+                                     "window_after_preflight", "notes_after_preflight"))
 def test_recovery_only_fences_with_two_verified_preflight_execution_ids(bootstrap_module, monkeypatch, history):
     bootstrap = bootstrap_module
     gate = bootstrap.release
-    selected = gate.Candidate(bootstrap.RECOVERY_TAG, "a" * 40, "21")
+    selected = gate.Candidate("v0.1.4", "a" * 40, "21")
     original = gate.Checkpoint(
         "inspect", gate.Candidate(bootstrap.FIRST_TAG, bootstrap.ORIGINAL_SHA, "10"), bootstrap.ORIGINAL_RUN,
         bootstrap.ORIGINAL_ATTEMPT, bootstrap.ORIGINAL_ATTEMPT, manifest_digest="sha256:" + "d" * 64)
@@ -547,6 +606,15 @@ def test_recovery_only_fences_with_two_verified_preflight_execution_ids(bootstra
         monkeypatch.setattr(module, name, lambda *args, _value=value, **kwargs: _value)
     monkeypatch.setenv("TRUSTED_ARTIFACT_ID", "6")
     monkeypatch.setenv("TRUSTED_ARTIFACT_DIGEST", "e" * 64)
+    def authorize(*args):
+        if not checkpoints and history in {"budget_before_inspect", "notes_before_inspect"}:
+            raise gate.ReleaseError("maintenance_window_budget_insufficient" if history.startswith("budget")
+                                    else "bootstrap_release_notes_changed")
+        if actions and history in {"window_after_preflight", "notes_after_preflight"}:
+            raise gate.ReleaseError("maintenance_window_not_open" if history.startswith("window")
+                                    else "bootstrap_release_notes_changed")
+
+    monkeypatch.setattr(bootstrap, "check_recovery_authorization", authorize)
 
     if history == "exact":
         with pytest.raises(FenceReached):
@@ -555,26 +623,32 @@ def test_recovery_only_fences_with_two_verified_preflight_execution_ids(bootstra
         assert actions == ["preflight", "bootstrap"]
     else:
         error = {"preflight_unknown": "migration_outcome_unknown", "wrong_receipt": "bootstrap_preflight_result_mismatch",
-                 "app_restarted": "legacy_processes_restarted"}.get(history, "migration_execution_history_changed")
+                 "app_restarted": "legacy_processes_restarted",
+                 "budget_before_inspect": "maintenance_window_budget_insufficient",
+                 "notes_before_inspect": "bootstrap_release_notes_changed",
+                 "window_after_preflight": "maintenance_window_not_open",
+                 "notes_after_preflight": "bootstrap_release_notes_changed"}.get(
+                     history, "migration_execution_history_changed")
         with pytest.raises(gate.ReleaseError, match=error):
             bootstrap.recovery_complete(az, selected, plan, "42", "1", "", "")
-        assert checkpoints == (["inspect", "preflight", "fence"] if history == "late_extra" else ["inspect", "preflight"])
-        assert actions == ([] if history == "early_extra" else ["preflight"])
+        if history in {"budget_before_inspect", "notes_before_inspect"}:
+            assert checkpoints == [] and actions == []
+        else:
+            assert checkpoints == (["inspect", "preflight", "fence"] if history == "late_extra"
+                                   else ["inspect", "preflight"])
+            assert actions == ([] if history == "early_extra" else ["preflight"])
 
 
 def test_recovery_workflow_has_readonly_first_gate_and_requires_uploaded_evidence():
     workflow = (ROOT / ".github" / "workflows" / "aca-bootstrap-trusted.yml").read_text(encoding="utf-8")
-    prepare = workflow.partition("\n  prepare:\n")[2].partition("\n  complete:\n")[0]
-    complete = workflow.partition("\n  complete:\n")[2]
-    assert "environment: aca-test" in prepare
-    assert "recovery-prepare" in prepare and "actions/upload-artifact@" in prepare
-    assert "aca-bootstrap-recovery-${{ github.run_attempt }}" in prepare
-    assert "az acr build" not in prepare and " run seal" not in prepare
-    assert "needs: [candidate, prepare]" in complete
-    assert "environment: aca-test-bootstrap" in complete
-    assert "TRUSTED_ARTIFACT_ID: ${{ needs.prepare.outputs.artifact_id }}" in complete
-    assert "TRUSTED_ARTIFACT_DIGEST: ${{ needs.prepare.outputs.artifact_digest }}" in complete
-    assert "recovery-complete" in complete
+    candidate, recovery = workflow.split("\n  recovery:\n", 1)
+    assert "environment:" not in candidate and "id-token: write" not in candidate
+    assert recovery.count("environment: aca-test-bootstrap") == 1
+    assert recovery.index("recovery-prepare") < recovery.index("actions/upload-artifact@") < recovery.index("recovery-complete")
+    assert "aca-bootstrap-recovery-${{ github.run_attempt }}" in recovery
+    assert "az acr build" not in recovery and " run seal" not in recovery
+    assert "TRUSTED_ARTIFACT_ID: ${{ steps.recovery.outputs.artifact-id }}" in recovery
+    assert "TRUSTED_ARTIFACT_DIGEST: ${{ steps.recovery.outputs.artifact-digest }}" in recovery
 
 
 @pytest.mark.parametrize("scenario, error", (
@@ -1520,9 +1594,8 @@ def test_bootstrap_has_no_azure_access_before_independent_approval(
         bootstrap.main()
 
 
-@pytest.mark.parametrize("command", ("complete", "recovery-complete"))
 def test_bootstrap_second_stage_rechecks_first_approval_for_current_attempt(
-        bootstrap_module, release_target, monkeypatch, command):
+        bootstrap_module, release_target, monkeypatch):
     bootstrap = bootstrap_module
     target, *_ = release_target
     configure_release_environment(monkeypatch, target)
@@ -1534,7 +1607,7 @@ def test_bootstrap_second_stage_rechecks_first_approval_for_current_attempt(
     monkeypatch.setenv("APPROVAL_CANDIDATE_SHA", selected.sha)
     monkeypatch.setenv("APPROVAL_NOTES_HASH", plan.notes_hash)
     monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
-    monkeypatch.setattr("sys.argv", ["aca_bootstrap", command])
+    monkeypatch.setattr("sys.argv", ["aca_bootstrap", "complete"])
     monkeypatch.setattr(bootstrap.release, "github", lambda path: {"id": 31})
     environments = []
 
@@ -1549,6 +1622,45 @@ def test_bootstrap_second_stage_rechecks_first_approval_for_current_attempt(
     with pytest.raises(SystemExit, match="independent_approval_not_proven"):
         bootstrap.main()
     assert environments == ["aca-test-bootstrap", "aca-test"]
+
+
+@pytest.mark.parametrize("command", ("candidate", "recovery-prepare", "recovery-complete"))
+def test_recovery_rejects_reruns_before_approval_or_azure(bootstrap_module, monkeypatch, command):
+    bootstrap = bootstrap_module
+    selected = bootstrap.release.Candidate("v0.1.4", "a" * 40, "21")
+    plan = bootstrap.cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
+    monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan))
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
+    monkeypatch.setattr("sys.argv", ["aca_bootstrap", command])
+    monkeypatch.setattr(bootstrap, "approval", lambda *args, **kwargs: pytest.fail("approval on rerun"))
+    monkeypatch.setattr(bootstrap, "BootstrapAzure", lambda *args: pytest.fail("Azure on rerun"))
+    with pytest.raises(SystemExit, match="bootstrap_recovery_rerun_not_allowed"):
+        bootstrap.main()
+
+
+@pytest.mark.parametrize("command", ("recovery-prepare", "recovery-complete"))
+def test_recovery_phases_use_the_same_single_environment_approval(
+        bootstrap_module, release_target, monkeypatch, command):
+    bootstrap = bootstrap_module
+    target, *_ = release_target
+    selected = bootstrap.release.Candidate("v0.1.4", "a" * 40, "21")
+    plan = bootstrap.cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
+    configure_release_environment(monkeypatch, target)
+    monkeypatch.setattr(bootstrap, "check_candidate", lambda: (selected, plan))
+    monkeypatch.setenv("APPROVAL_CANDIDATE_SHA", selected.sha)
+    monkeypatch.setenv("APPROVAL_NOTES_HASH", plan.notes_hash)
+    monkeypatch.setenv("ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID", "identity")
+    monkeypatch.setattr("sys.argv", ["aca_bootstrap", command])
+    approvals, phases = [], []
+    monkeypatch.setattr(bootstrap, "approval", lambda run, attempt, env_id, **kwargs: approvals.append(
+        (run, attempt, env_id, kwargs)))
+    monkeypatch.setattr(bootstrap, "BootstrapAzure", lambda target, identity, environment: environment)
+    monkeypatch.setattr(bootstrap, "recovery_prepare", lambda az, *args: phases.append(az))
+    monkeypatch.setattr(bootstrap, "recovery_complete", lambda az, *args: phases.append(az))
+    bootstrap.main()
+    assert approvals == [("42", "1", str(target["github_environment_id"]),
+                          {"maintenance": True, "environment": "aca-test-bootstrap"})]
+    assert phases == ["aca-test-bootstrap"]
 
 
 @pytest.mark.parametrize("changed", ("candidate", "target", "workspace", "notes", "run", "fingerprints", "base"))
