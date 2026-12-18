@@ -40,9 +40,9 @@ FAILED_TRUSTED_SHA = "f5b1a3429a5a9d4049471d213d351283f378a577"
 FAILED_ARTIFACT_ID = "17204141839"
 FAILED_ARTIFACT_DIGEST = "sha256:8abba6aca132fc1c510bbd644ef5b0194c84f9543ddf5473c329ce5f179a7652"
 FAILED_EXECUTIONS = {
-    "preflight": "si4fhsr",
-    "bootstrap": "lqbrerq",
-    "upgrade": "6mlivhs",
+    "preflight": "job-sandbox-first-migration-si4fhsr",
+    "bootstrap": "job-sandbox-first-migration-lqbrerq",
+    "upgrade": "job-sandbox-first-migration-6mlivhs",
 }
 FAILED_API_REVISION = "ca-sandbox-api--r50244236678-a1"
 SHELL_COMMAND = ["python", "-c", "import time; time.sleep(3600)"]
