@@ -472,7 +472,8 @@ def test_original_release_evidence_is_pinned_to_the_single_failed_attempt(
 
 @pytest.mark.parametrize("changed", (
     "valid", "old_history", "before_preflight", "args", "environment", "new_extra", "old_running",
-    "missing_start", "missing_end", "overlap", "missing_original_start", "next_page", "duplicate_original",
+    "missing_start", "missing_end", "null_end", "invalid_end", "overlap", "missing_original_start",
+    "next_page", "duplicate_original",
 ))
 def test_original_preflight_requires_exact_execution_and_historical_receipt(
         bootstrap_module, monkeypatch, changed):
@@ -510,10 +511,12 @@ def test_original_preflight_requires_exact_execution_and_historical_receipt(
             "properties": {"status": status, "startTime": f"2026-12-0{index + 1}T00:00:00Z",
                            "endTime": f"2026-12-0{index + 1}T00:01:00Z"},
         } for index, status in enumerate(("Succeeded", "Succeeded", "Failed", "Failed", "Succeeded")))
-    elif changed in {"before_preflight", "overlap", "missing_end"}:
-        props = {"status": "Succeeded", "startTime": "2026-12-17T10:00:30Z"}
-        if changed != "missing_end":
-            props["endTime"] = "2026-12-17T10:01:01Z" if changed == "overlap" else "2026-12-17T10:00:59Z"
+    elif changed in {"before_preflight", "overlap", "missing_end", "null_end", "invalid_end"}:
+        props = {"status": "Failed", "startTime": "2026-12-17T10:00:30Z"}
+        end_times = {"before_preflight": "2026-12-17T10:00:59Z", "overlap": "2026-12-17T10:01:01Z",
+                     "null_end": None, "invalid_end": ""}
+        if changed in end_times:
+            props["endTime"] = end_times[changed]
         history.append({"id": az.job + "/executions/before-original-preflight", "properties": props})
     elif changed == "new_extra":
         history.append({
@@ -544,7 +547,7 @@ def test_original_preflight_requires_exact_execution_and_historical_receipt(
     }
     run = {"created_at": "2026-12-17T10:00:00Z", "updated_at": "2026-12-17T10:10:00Z"}
     document = {"digests": {"backend": "sha256:" + "a" * 64}}
-    if changed in {"valid", "old_history", "before_preflight"}:
+    if changed in {"valid", "old_history", "before_preflight", "missing_end", "null_end"}:
         assert bootstrap.verify_original_preflight(az, run, document) == (
             az.job + "/executions/execution-1", "2026-12-17T10:01:00Z")
         assert results[0][1]["interval"] == ("2026-12-17T09:50:00Z", "2026-12-17T10:20:00Z")
@@ -583,11 +586,11 @@ def test_recovery_only_fences_with_two_verified_preflight_execution_ids(bootstra
     executions = [{"id": original_id, "properties": {
         "status": "Succeeded", "startTime": "2026-12-17T10:01:00Z"}}]
     if history == "old_history":
-        executions.extend({
-            "id": f"{az.job}/executions/legacy-{index}",
-            "properties": {"status": status, "startTime": f"2026-12-0{index + 1}T00:00:00Z",
-                           "endTime": f"2026-12-0{index + 1}T00:01:00Z"},
-        } for index, status in enumerate(("Succeeded", "Succeeded", "Failed", "Failed", "Succeeded")))
+        for day, status in enumerate(("Succeeded", "Succeeded", "Failed", "Failed", "Succeeded"), start=1):
+            props = {"status": status, "startTime": f"2026-12-0{day}T00:00:00Z"}
+            if status == "Succeeded":
+                props["endTime"] = f"2026-12-0{day}T00:01:00Z"
+            executions.append({"id": f"{az.job}/executions/legacy-{day}", "properties": props})
     checkpoints, actions = [], []
     paginated = False
 

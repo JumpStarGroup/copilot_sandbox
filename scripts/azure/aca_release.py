@@ -458,8 +458,10 @@ class Azure:
                     if cutoff is None or status not in terminal:
                         raise ValueError
                     started = _utc_timestamp(props.get("startTime"))
-                    ended = _utc_timestamp(props.get("endTime"))
-                    if not started <= ended < cutoff:
+                    if started >= cutoff:
+                        raise ValueError
+                    end_time = props.get("endTime")
+                    if end_time is not None and not started <= _utc_timestamp(end_time) < cutoff:
                         raise ValueError
             if not expected.issubset(observed):
                 raise ValueError
