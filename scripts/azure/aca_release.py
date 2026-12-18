@@ -14,6 +14,7 @@ import tempfile
 import time
 import zipfile
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
@@ -254,6 +255,15 @@ def poll(check, timeout, code):
         time.sleep(5)
 
 
+def _utc_timestamp(value):
+    if not isinstance(value, str):
+        raise ValueError
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError
+    return parsed.astimezone(timezone.utc)
+
+
 class Azure:
     def __init__(self, target):
         if not isinstance(target, dict) or set(target) != TARGET_FIELDS:
@@ -416,15 +426,45 @@ class Azure:
                 for item in executions["value"]):
             raise ReleaseError("migration_job_in_flight_or_unknown")
 
-    def assert_execution_history(self, expected_ids: tuple[str, ...]):
+    def assert_execution_history(self, expected_ids: tuple[str, ...], *, allow_terminal_before: str | None = None):
         executions = self.arm(self.job + "/executions")
         items = executions.get("value")
         expected = {execution_id.lower() for execution_id in expected_ids}
         if (executions.get("nextLink") or not isinstance(items, list)
-                or len(items) != len(expected_ids) or len(expected) != len(expected_ids)
-                or any(item["properties"]["status"] != "Succeeded" for item in items)
-                or {item["id"].lower() for item in items} != expected):
+                or not expected_ids or len(expected) != len(expected_ids)):
             raise ReleaseError("migration_execution_history_changed")
+        try:
+            cutoff = _utc_timestamp(allow_terminal_before) if allow_terminal_before is not None else None
+            observed = set()
+            terminal = {"Succeeded", "Failed", "Stopped", "Canceled"}
+            for item in items:
+                execution_id = item.get("id") if isinstance(item, dict) else None
+                if (not isinstance(execution_id, str)
+                        or execution_id.rsplit("/", 1)[0].lower() != f"{self.job}/executions".lower()
+                        or not re.fullmatch(r"[a-z0-9-]{1,95}", execution_id.rsplit("/", 1)[-1])):
+                    raise ValueError
+                key = execution_id.lower()
+                if key in observed:
+                    raise ValueError
+                observed.add(key)
+                props = item.get("properties")
+                if not isinstance(props, dict):
+                    raise ValueError
+                status = props.get("status")
+                if key in expected:
+                    if status != "Succeeded":
+                        raise ValueError
+                else:
+                    if cutoff is None or status not in terminal:
+                        raise ValueError
+                    started = _utc_timestamp(props.get("startTime"))
+                    ended = _utc_timestamp(props.get("endTime"))
+                    if not started <= ended < cutoff:
+                        raise ValueError
+            if not expected.issubset(observed):
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ReleaseError("migration_execution_history_changed") from None
 
     def checkpoint(self):
         path = self.apps["web"] + "/providers/Microsoft.Resources/tags/default"
@@ -504,14 +544,16 @@ class Azure:
         return receipt
 
     def migration_execution(self, image, action, correlation, sha, source="",
-                            *, expected_executions: tuple[str, ...] | None = None):
+                            *, expected_executions: tuple[str, ...] | None = None,
+                            allow_terminal_before: str | None = None):
         if expected_executions is None:
             self.assert_job_idle()
         container = self.job_template()
         args = [action, correlation, sha] + ([source] if source else [])
         command = ["python", "-m", "backend.cloud_release"]
         if expected_executions is not None:
-            self.assert_execution_history(expected_executions)
+            self.assert_execution_history(
+                expected_executions, allow_terminal_before=allow_terminal_before)
         result = self.arm(self.job + "/start", method="POST", payload={"containers": [{
             "name": "migration", "image": image, "resources": container["resources"], "command": command, "args": args,
             "env": [{"name": "DATABASE_URL", "secretRef": MIGRATION_SECRET},

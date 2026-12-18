@@ -323,7 +323,7 @@ schema 相同且新旧应用可短时共存时用 `Mode: rolling`，不关门、
 
    UTC 时间格式为 `YYYY-MM-DDTHH:MM:SSZ`。正式 Release 的说明仍可编辑；本流程绑定发布事件中的原始说明，修改说明不会重新授权或触发部署。
 3. 窗口开启后，独立 reviewer 在 `aca-test-bootstrap` **批准一次**，评论填 `approve <run_id>/<attempt>`。审批前确认并持续维持唯一获准写入路径，核查旧操作终态和全部旁路写入者；Azure tag 不是原子锁。审批后入口须至少剩 135 分钟，首次写恢复检查点前仍须至少剩 85 分钟，均不含排队。无足够时间即停止。
-4. Actions 只读核验原 run、原清单、四 App 停止及零副本、keepalive 外壳、原 preflight、源码归档及原镜像 digest；保存本次恢复 artifact 并重验。首次写入是恢复 `inspect`；然后执行新的 MySQL preflight，要求精确唯一回执和原、新两次成功预检的完整 Job 历史，才封门、迁移并按 API → worker → keepalive → web 更新。其他 Job、未知状态、未结束工作、失败或预算不足均停止，不能用预检快照代替旁路隔离。
+4. Actions 只读核验原 run、原清单、四 App 停止及零副本、keepalive 外壳、原 preflight、源码归档及原镜像 digest。在完整 Job 执行列表中准确匹配原预检；只允许原预检开始前已结束、时间有效且状态已终结的旧记录。列表不完整、原预检缺失/重复或出现其他未知执行时停止。保存本次恢复 artifact 并重验；首次写入是恢复 `inspect`。执行新的 MySQL preflight，要求精确唯一回执及原、新两条成功预检；启动 preflight 和封门 Job 前分别复核历史，才封门、迁移并按 API → worker → keepalive → web 更新。仍有运行中工作或结果未知时停止；不能用预检快照代替旁路隔离。
 5. 校验目标 schema、四 App digest/revision、首页/API 健康和门禁，再读回恢复 `verified` 与新版本水位。原失败 Release 仍是失败。成功后另经授权切换日常工作流并撤销恢复专属信任；日常条件保活开启仍需单独验证和授权。
 
 **改期和失败**：不使用 Actions 的 Re-run。前次运行已终止且通过 Actions 阶段记录、现场和审计证据证明未尝试写恢复检查点、未启动新 Job、未写 Azure/数据库时，保留原记录，确认新窗口后用同一 `C` 发布下一个未占用的正式 Tag 并重新审批；不改 `B` 或 Azure 信任。若写入已发出、存在恢复水位或结果无法排除，停止并对账，不删 tag、不盲重跑、不 `stamp`、不降级数据库或启动不兼容旧镜像。
