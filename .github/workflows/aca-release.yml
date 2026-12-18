@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   aca-test:
     if: github.repository == 'JumpStarGroup/copilot_sandbox' && github.event.release.draft == false && github.event.release.prerelease == false
-    uses: JumpStarGroup/copilot_sandbox/.github/workflows/aca-bootstrap-trusted.yml@60b9d4b67262e9c9468af1fa5880efc8cf9a32dd
+    uses: JumpStarGroup/copilot_sandbox/.github/workflows/aca-bootstrap-trusted.yml@f24f5041df938a295178e5de5be647b05e73e616
     secrets:
       ACA_RELEASE_AZURE_CLIENT_ID: ${{ secrets.ACA_RELEASE_AZURE_CLIENT_ID }}
       ACA_RELEASE_AZURE_TENANT_ID: ${{ secrets.ACA_RELEASE_AZURE_TENANT_ID }}
