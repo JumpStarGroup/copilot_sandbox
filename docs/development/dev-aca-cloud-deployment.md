@@ -807,3 +807,453 @@ ACR 读回为 `LegacyRegistryPermissions`、管理员账号关闭；当前含 `s
 - 本地补丁已完成：[受信工作流](../../.github/workflows/aca-bootstrap-trusted.yml)声明 12 个必需名称，[首次模板](../../.github/workflows/aca-release-bootstrap.yml.example)逐名传空字符串，无 `secrets: inherit` 或仓库/组织 Secrets 值引用；现行 caller 和允许版本未动。[README](../../README.md#aca-existing-release)补充注入契约和不可变版本失败后的处置。新增一项[工作流契约回归](../../tests/test_aca_release.py)，核对 caller、被调用声明和实际三步骤使用的名单。
 - 开发验证：当前 Windows worktree，基线 `a76d911` 加本地变更，`.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short tests\test_aca_release.py`，退出 0，**131 通过**（6.80 秒；39 条 Alembic `path_separator` 弃用警告）；`git diff --check` 通过。未验证 GitHub 托管 runner 实际注入、真实 OIDC 交换、独立 Test 或部署结果。状态：本地修复待审，发布仍阻塞，未切换受信 SHA。
 - 已同步并读回 [#1 阻塞诊断评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7761357937)。
+
+#### 2026-12-16：`v0.1.1` 真实 runner 推翻空字符串注入假设
+
+- [运行 `49741497657` attempt 4](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49741497657/job/153250550266)：候选 `6e581bc8b32da597a0c1efdb30aefb3506405f6a` 固定调用 `e3f7b137512932c29a3129d7d1dd73e70155d506`。候选检查通过；第一次审批后的 prepare 退出 1，complete 跳过。两个 Environment 各有 12 个配置键，runner 中环境 ID Variable 非空、12 个 Secret 全部为空。实际 caller 传的是字面 `''`；前轮静态测试没有验证 GitHub 托管 runner 的解析行为。
+- 第一个报错键为 `ACA_RELEASE_AZURE_CLIENT_ID`，发生在 Azure 登录及写检查点前；无镜像清单 artifact，本次未构建镜像、创建外壳、停机或迁移。未读取或打印 Secret 值。
+- 保留原 Release 和失败记录，暂停重跑。先获准在隔离 Environment 以合成 Secret 实测 GitHub 文档的逐名引用、缺项和无仓库/组织级回退；不授予 OIDC、不接触 Azure，不扩大 Secret 继承。验证通过并审阅后再处理正式候选，不把本地测试当作注入已修复。本轮未改工作流或远程配置。
+
+#### 2026-12-16：授权的 GitHub runner 合成验证和修复清单
+
+- 用户于 16:03 +08:00 授权创建、推送并执行临时验证资源。临时分支只含本轮合成工作流，不访问真实 Environment、Azure 或业务 Secret。
+- [首次合成运行](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49749808295)：字面空值重现失败；非空字面值不会被 Environment 值覆盖；逐名引用成功取得各 Environment 的不同合成值，但 Environment 缺项时实际回退到同名仓库 Secret。两个字面值期望覆盖场景实际失败，保留失败记录。
+- [有仓库同名值的守卫运行](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49750037123)：候选无 Environment job 可看到传入的合成仓库值，守卫有意失败、后续环境 job 跳过；其余七种探针均通过。移除本轮合成仓库 Secret 后，[仅环境 Secret 运行](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49750444833)的 **16/16 jobs 成功**，涵盖两个不同 Environment 值、缺项为空、字面值行为及候选无环境检查。
+- 修复清单：①受信候选 job 在无 Environment 范围逐项检查 caller 传入值，任何非空仓库/组织同名值拒绝，禁止回退；②首次 caller 模板逐名使用 `secrets.<同名键>`，不继承全部 Secrets；③受保护 job 沿用已有严格缺项、格式和身份审批检查；④补充无环境及每键非空阻断测试、静态映射测试，运行现有发布回归；⑤固定新的未占用候选版本须人类确认后才部署。模板、脚本及受信 SHA 的实际上线仍需受保护 PR 和 Azure 信任切换，不修改当前已发布 run。
+- 修复已保存在当前工作树：受信工作流在候选 job 注入同名值供 `assert_no_caller_release_secrets` 检查，首次 caller 模板逐名引用，同名非空立即阻断且不记录值；Environment 缺项仍由原解析器阻断。本地预设首次版本 `v0.1.2`（只读确认当时尚未占用），仍需人类确认候选及维护窗口，未创建 Release；当前正式 caller 未改，原 run 不能采用修复。
+- 在 GitHub 托管 runner 使用与本机一致的脚本（SHA-256 `8214767e7807f0a45823e1b2ae142f2e92652202c30ca91f4efcd6fa3d8026a4`）：[全量配置运行](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49751836412) **6/6 jobs 通过**，分别在两个隔离环境以 12 个合成值通过实际配置解析器，并证明无 Secret 环境明确拒绝；[单键与实际守卫运行](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49751836234) **16/16 jobs 通过**。[仓库同名值的负向运行](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49751147648)按预期由真实 Python 守卫阻断四个候选 job，环境 job 均跳过。使用的是合成值和合成 Environment，不代表实际 Environment Secret 值或真实 OIDC 已核验。
+- 开发验证：当前 Windows worktree，基线 `dccbdee4ffa20d482e74ea9f6c8a3fddb25720a3` 加未提交修改；`.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short -rs tests\test_aca_release.py tests\test_migrations.py` 退出 0，**146 通过、5 跳过**（缺少五个独立 MySQL 测试库）、57 条既有 Alembic 弃用警告；日志、七次 runner 的脱敏作业结论及精确文件 SHA-256 见[本轮证据](../evidence/aca-cloud-deployment/dev-secret-probe-20261216/)。
+- 本轮隔离运行已结束；核对资源标识后删除本轮三个临时 Environment、合成仓库 Secret、临时 GitHub 分支和本地工作树/分支，不修改正式 Environment、Azure 身份/权限或应用。尚未提交/推送正式补丁、独立 Test、更新 OIDC 或部署；正式发布仍阻塞。
+- 已同步并读回 [#1 返修和 runner 验证评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7763934782)。
+
+#### 2026-12-16：按授权提交首阶段修复 PR
+
+- 用户于 16:33 +08:00 授权提交、推送正式修复并创建第一个 PR；合入前不切换受信 SHA、发布入口或 OIDC，不发布 `v0.1.2`。任务分支 `agents/aca-actions-existing-env` 快进到内容完全一致的 `main` 基线 `6e581bc8b32da597a0c1efdb30aefb3506405f6a` 后提交 `022be0dbcea2187ad67f504cfb0b79fc6418dc30`，已推送并确认远端提交。
+- [PR #18](https://github.com/JumpStarGroup/copilot_sandbox/pull/18) 从任务分支到 `main`，仅包含受信工作流、首次 caller 模板、首次脚本、发布测试和 README；正式入口未改，本机 Dev 记录与证据未提交。代码、配置和测试与前轮验证内容的 SHA-256 一致，只有 README 说明措辞更新；`git diff --check` 通过。
+- GitHub 确认 PR 已开放、等待审阅，[PR CI](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49754716158) 读回时 Web build 已通过、Backend checks 仍运行中。前轮本地与合成 runner 是开发证据，不代表正式环境身份、独立验收或发布成功。合入后读取 `main` 实际合入提交作为新受信 SHA，再办理下一阶段切换。
+- 已同步并读回 [#1 的首阶段 PR 评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7764270669)。
+
+#### 2026-12-16：正式入口切换本地核对与提交
+
+- [PR #18](https://github.com/JumpStarGroup/copilot_sandbox/pull/18) 已审阅并合入实际受信提交 `fdb77373df744159615f0395c7a353d0ade67387`；该提交的 [main push CI](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49755495759) 两项必需作业 `Backend checks`、`Web build` 均通过。`v0.1.2` 尚无 Tag；没有并行正式发布。
+- 用户于 16:55 +08:00 要求检查其本地入口改动，无问题后提交。[正式入口](../../.github/workflows/aca-release.yml)逐行等于上述 `main` 受审模板替换成实际受信 SHA 的结果：保留唯一 `release: published` 入口、原权限和 12 项逐名映射。Entra 只读核对两环境的 issuer、audience、完整 subject 与新 SHA 全部精确对应，旧 bootstrap 凭据未出现；GitHub 两 Environment 各有 12 个键、Environment ID 正确、只允许 `Tag: v*`、防自批且禁止管理员绕过，两个 `ACA_RELEASE_OIDC_SUBJECT` 的更新晚于 PR 合入。只核验 GitHub Secret 元数据，不读取值，不代表真实 OIDC 交换已验证。
+- Windows worktree 聚焦 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short tests\test_aca_release.py` 退出 0，**134 通过**，39 条既有 Alembic 弃用警告；`git diff --check` 通过。任务分支快进到与本机修改前内容一致的 `main`，本地提交 `21055920477f9b862aa7e443e31b7df20fb17257` 仅含正式入口；未推送、未创建第二个 PR，未改 GitHub/Azure 配置，未发布或审批。下一步为第二阶段 PR，合入后的候选仍需独立核对 main push CI 和维护窗口。
+
+#### 2026-12-16：正式入口切换 PR 已提交审阅
+
+- 用户于 16:58 +08:00 授权推送并创建 PR。已推送任务分支提交 `21055920477f9b862aa7e443e31b7df20fb17257` 并读回远端，创建 [PR #19](https://github.com/JumpStarGroup/copilot_sandbox/pull/19)（到 `main`）。PR 仅包含正式入口，指向已合入的受信 SHA `fdb77373df744159615f0395c7a353d0ade67387`；本机开发记录未入 PR。
+- PR 开放、待审阅，[PR CI](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49758812101) 读回时 `Backend checks`、`Web build` 均运行中。未合并、未改 OIDC 或环境配置、未创建 Release 或批准部署。待合入并核对实际候选的 main push CI 和维护窗口后，再由获准发布人触发 `v0.1.2`。
+- 已同步并读回 [#1 的第二阶段 PR 评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7764840312)。
+
+#### 2026-12-17：`v0.1.2` 候选发布前只读核对
+
+- [PR #19](https://github.com/JumpStarGroup/copilot_sandbox/pull/19) 于 09:28 +08:00 合入，候选 `d271da5366fb389f71696a2d3359c3a87b13e278` 为当前受保护 `main`；同一候选的 [main push CI](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49950962075) 的 `Backend checks`、`Web build` 均通过。正式入口与受审模板一致，仍固定受信 SHA `fdb77373df744159615f0395c7a353d0ade67387`；该脚本仅接受 `v0.1.2` 的 `0004_pat_credential -> 0009_keepalive_rules` 维护发布。无 `v0.1.2` Tag/Release，无并行发布；不可变 Release 和 `v*` Tag 创建、更新、删除保护已启用。
+- 只读复核两个环境各 12 项配置键及 ID、两名具名 reviewer、防自批、禁止管理员绕过和唯一 `Tag: v*` 规则；无仓库或组织级发布同名 Secret。两条 Entra 联合凭据与实际受信 SHA、环境及 issuer/audience 精确匹配；未读取 Secret 值或实测 OIDC 交换。Azure 旧三 App `Running/Succeeded`，未见 keepalive App 或发布检查点；迁移 Job 为 Manual、1/1、retry 0、600 秒，使用 `migration` 和已配置的 `migration-database-url`，仅查到此前执行。
+- 给出的 Release 正文示例已由 `release_gate.cutover` 实际解析通过；示例时段不是环境批准。下一动作是获准发布人确认候选、维护窗口及独立审批人后手动发布，先审批 `aca-test`，外壳停止并完成 Secret/临时权限收窄后才审批 `aca-test-bootstrap`。未创建/编辑 Release、Tag、审批或执行迁移；CI 和本轮只读检查不替代独立验收及真实发布验证。
+
+#### 2026-12-17：`v0.1.2` 首次审批后 prepare 失败的只读对账
+
+- [运行 49952752129 attempt 1](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49952752129)候选检查成功，`aca-test` 已由独立 reviewer 以 `approve 49952752129/1` 批准；prepare 脚本退出 1，complete 跳过，artifact 数为 0。该运行固定的受信 SHA 为 `fdb77373df744159615f0395c7a353d0ade67387`；本机三份受信 Python 脚本与其一致。逐项 Secret 在 runner 日志中显示遮盖，而非此前的空值；遮盖不能证明值正确。
+- 用本地 GitHub 凭据及实际审批元数据只读重放同版 `approval`，结果通过；这不等于验证了 runner 的权限或全部运行路径。实际维护说明解析通过。通用异常处理隐藏了原始异常类型及发生步骤，因此无法从现有日志确定根因、是否完成 OIDC 登录或发布身份实际读取了哪些资源；不将任何猜测作为修复结论。
+- 只读检查：三旧 App 均为 `Running/Succeeded`，未见 keepalive App、`bootstrap-checkpoint` 或 `release-checkpoint`；迁移 Job 最近执行仍为 12 月 14 日。目标 ACR 最近构建及 backend/web 近期镜像标签未见该运行；目标资源组在运行附近的活动日志查询未见写入事件。所查范围内未发现发布写入，不等同于证明所有外部状态。GitHub 部署状态为 failure；未触发新运行、停站、迁移或修改 Azure/GitHub 配置。
+- 需先设计并获准可复现的安全诊断，仅记录阶段和异常类别等脱敏证据，不能输出 Secret、令牌或业务配置；严格保持审批和云端写入门禁。当前固定受信 SHA 和不可变 Release 不能接收本地修改；不得盲目重跑、重建镜像或擅自创建新版本。维护窗口结束时间为 `2026-12-17T06:00:00Z`，后续需重新确认实际时间和授权。
+- 已读取 #1；本次可发现的 GitHub MCP 工具未提供评论写入，阶段同步尚未完成，不宣称远程已同步。
+
+#### 2026-12-17：隔离只读诊断定位到 ARM 空值处理
+
+- 用户于 10:00 +08:00 授权实施隔离只读诊断。沿用当前任务分支、需求 r17 与已批准设计 r13；本轮不改产品脚本、工作流、云端配置或权限，不提交、不推送、不审批、不重跑。诊断命令为 Windows worktree 中的 `.venv\Scripts\python.exe -` 隔离进程、`az rest --method get` 与 `gh api` 只读查询；步骤、退出码和安全投影见[本轮诊断证据](../evidence/aca-cloud-deployment/dev-readonly-prepare-20261217/diagnostic-results.txt)。
+- **根因**：`2025-01-01` ARM API 对既有 web App 实际返回 `properties.configuration.secrets: null`，不是缺键或空数组。`Azure.checked` 用 `get("secrets", [])` 后直接遍历；Python 仅在缺键时使用默认值，显式 `null` 成为 `None` 并抛出 `TypeError`。受信脚本通过 `prepare → keepalive_identity → legacy_app("web") → checked` 在预留检查点之前触发该缺陷；顶层将其显示为“证据缺失或格式错误”。同版代码使用实际 ARM GET 原样复现到 [aca_release.py:307](../../scripts/azure/aca_release.py#L307)，独立旧应用基线检查也复现同一异常。
+- Entra 专用 bootstrap 服务主体在失败步骤 `01:45:18Z–01:45:30Z` 内有两条成功登录（`01:45:22Z`、`01:45:23Z`，结果码 `0`），支持失败发生在登录之后。首次两次 Graph CLI 查询未获得证据，改用单一 URL 参数的 Python 子进程执行后成功。未访问 runner token、GitHub Secret 值、业务 Secret 或数据库。
+- **隔离反证**：本轮诊断只允许明确名单内的 ARM GET，用本机既有 Azure 会话获取响应，不运行发布身份认证，不执行写入路径。在内存中仅修正共享校验对 `null` 的处理后，从检查点查询到 ACR 校验的全部实际只读预检通过，在第一次写操作前结束；独立六例验证缺键、显式 `null`、合法元数据和三类非法形状/明文值。本轮第一次修正探针因 Python 子类仍绑定旧父类而失败；调整加载次序并确认新方法实际被调用后重测通过。
+- 同一缺陷还可能出现在 [keepalive 外壳校验](../../scripts/azure/aca_bootstrap.py#L208)；已用合成 `null` 复现，并证明内存归一化只允许无 Secret 外壳通过首次检查，第二次仍严格要求 `app-database-url`。外壳尚未在 ACA 创建，不将合成形状当作实测外壳响应。正式修复须共用严格的元数据解析、补回归并区分脱敏的失败阶段；迁移 Job 的必需 Secret 不得放宽。当前结论不替代发布身份 RBAC、真实外壳、构建、数据库或完整发布验证。
+- 原运行仍为 attempt 1、failure；保留不可变 Release，不重跑、不建新 Release。后续本地正式修复与远程审阅、受信 SHA/精确信任切换、维护窗口和发布分别确认。GitHub MCP 仍未提供 `add_issue_comment`，本阶段摘要未同步 #1。
+
+#### 2026-12-17：`v0.1.3` 正式修复实施
+
+- 10:08 +08:00 用户授权本地修复、回归、提交、推送与发布。工作树快进至 `d271da5366fb389f71696a2d3359c3a87b13e278`，保留已有未提交 Dev 记录。沿用已确认需求 r17 与已批准设计 r13；这是 ARM 兼容修复，不改变发布契约。
+- 顺序：①统一 ARM `secrets` 元数据解析，保留迁移 Job 和第二次审批后的必需项检查（AC-08a、AC-09）；②覆盖真实 web 空值及外壳阶段，运行发布/迁移回归；③提交并推送修复，受信 SHA 合入后才切换入口及精确信任；④新候选 main CI、窗口及两次独立审批仍为前置条件。
+- 已实现：共享的 `secret_metadata` 将 ARM 的显式 `null` 视为无 Secret，拒绝非法元数据及响应中的明文值；旧 web 与空 keepalive 外壳兼容，迁移 Job、第二次审批后的 keepalive 和两次独立审批均继续按原规则校验。首次脚本新增只含静态阶段和异常类别的诊断；只允许下一候选 `v0.1.3`，正式 caller 未改。
+- 最终验证：Windows worktree，`.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short -rs tests\test_aca_release.py tests\test_migrations.py` 退出 0，**150 通过、5 跳过**（无获准专用 MySQL 测试库），`git diff --check` 通过。用实际修复代码经现有 CLI 会话运行首次写入前的全部 Azure 预检，16 次白名单 ARM GET、退出 0，无写入；首次探针因本地白名单以大小写敏感方式比较 ARM ID 被阻断，改为按 ARM ID 大小写不敏感后复验通过。不是真实发布身份的独立环境验证。
+- 已按授权提交并推送 `fcd78e4c8c424285cf117ee646805065cb96e814` 到 `agents/aca-actions-existing-env` 并读回远端，提交只含脚本、发布测试与 README。未创建或合并 PR、未切换 OIDC/Secrets、未发布 `v0.1.3` 或重跑 `v0.1.2`；PR 与 OIDC/Environment 配置仍需明确授权，维护窗口待人类确认。未同步 #1；发布和独立验证均未完成。
+
+#### 2026-12-17：`v0.1.3` 首个 PR 与发布准备
+
+- 10:15 +08:00 用户授权创建两阶段 PR、更新两条精确 OIDC 联合凭据和两个 Environment 对应配置。已创建并读回 [PR #21](https://github.com/JumpStarGroup/copilot_sandbox/pull/21)：等待独立审阅，`Backend checks`、`Web build` 均在运行；未合入。只读确认受保护 `main` 仍为 `d271da5366fb389f71696a2d3359c3a87b13e278`，`v0.1.3` Tag 未占用。
+- 只读确认两个 Environment 均启用具名独立审批、防自批、禁止管理员绕过和唯一 `Tag: v*`；各有 12 项 Secret 配置，存在 `ACA_RELEASE_OIDC_SUBJECT`。同一 bootstrap 专用 Entra 应用中，每个环境精确匹配现用受信 SHA 的联合凭据各一条。第一 PR 合入后才以实际 `main` 合入 SHA 更新这两条凭据及对应的两个 `ACA_RELEASE_OIDC_SUBJECT`，核对无旧信任后创建仅切正式入口的第二 PR。未读取 Secret 值，未执行配置写入或发布。
+- 建议维护窗口北京时间 2026-12-17 11:00–16:00（`Window: 2026-12-17T03:00:00Z to 2026-12-17T08:00:00Z`），待人类确认覆盖构建、两次审批、外壳安全录入 Secret 与迁移验证。若候选 CI 或人员不能及时就绪，重新确定窗口，不发布临近截止的不可变 Release。独立审阅、环境审批和 Azure 管理员配合不是本轮 Agent 授权的替代项。#1 阶段评论仍未同步。
+
+#### 2026-12-17：`v0.1.3` 受信配置切换和入口 PR
+
+- [PR #21](https://github.com/JumpStarGroup/copilot_sandbox/pull/21) 经独立审阅合入；PR 的两项检查成功。实际受保护 `main` 完整 SHA 为 `b2cb0e73c30c0362acd56450114e497209f2c62f`，任务分支在内容一致时快进。切换前确认无在途首次发布，`v0.1.3` Tag 未占用。
+- 已按授权原位更新两条 Entra 联合凭据，读回两个 Environment 的 issuer、audience、固定路径和新 SHA 精确匹配，旧绑定不再存在；两处 GitHub Environment 仅更新 `ACA_RELEASE_OIDC_SUBJECT`，核对更新后的元数据时间，不读取 Secret 值。未改变审批规则、Tag 规则、Azure RBAC、其他变量或 Secrets；未执行 runner 的 OIDC 登录验证。
+- [正式入口](../../.github/workflows/aca-release.yml)仅更新受信 SHA，其余与首次模板一致，逐名映射 12 项 Secret。`git diff --check`、模板比对与 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short tests\test_aca_release.py` 通过（**138 passed**）。提交并推送 `41796c0a88ef4d47ef9e70e724fd73788c82c80e`，创建并读回 [PR #22](https://github.com/JumpStarGroup/copilot_sandbox/pull/22)，待独立审阅。未创建 Tag、Release、审批或执行部署。
+- 下一关：#22 独立合入，核验该候选的 `main` push 两项 CI，不以 #21 或 #22 的 PR CI 代替；北京时间 11:00–16:00 仍是建议窗口，待人类确认后才发布。两次独立环境审批及外壳凭据安全录入照旧。#1 阶段评论未同步。
+
+#### 2026-12-17：确认维护窗口，入口 PR 尚待合入
+
+- 用户于 10:40:18 +08:00 确认当前至北京时间 12:00 为更新窗口（UTC 截止 `2026-12-17T04:00:00Z`），并报告入口步骤已完成。两次实际 GitHub 核验：[PR #22](https://github.com/JumpStarGroup/copilot_sandbox/pull/22) 已 `APPROVED`、PR 两项检查成功且 `CLEAN`，但仍为 `OPEN`、无合入提交；`main` 仍为 #21 的受信 SHA，不是 `v0.1.3` 的正式入口候选。未自行合并或创建 Release。
+- Azure 只读复核：旧三 App 仍 `Running/Succeeded`，无 keepalive 或两类检查点；迁移 Job 最近执行仍为 12 月 14 日。不可变 Release 已启用，`v0.1.3` Tag 未占用。先由获准人员合入 #22，核验新候选 main push CI 两项成功及窗口余量，再发布并走两次独立审批。
+
+#### 2026-12-17：`v0.1.3` 正式 Release 已发布，等待第一次审批
+
+- [PR #22](https://github.com/JumpStarGroup/copilot_sandbox/pull/22) 已独立审批并实际合入受保护 `main`，实际候选 `d25acbad8e5725cf33b1c6820a4c4d691e19abb3` 的 [main push CI](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49961291214) 中 `Backend checks`、`Web build` 均成功。候选与受信 SHA 的差异仅正式 caller 的一行固定引用，两个 Environment 审批保护仍存在。
+- 经先前发布授权及本轮确认的窗口，已于 10:43:45 +08:00 发布[不可变正式 Release `v0.1.3`](https://github.com/JumpStarGroup/copilot_sandbox/releases/tag/v0.1.3)，读回 Tag 直指上述候选。发布说明经实际解析器验证，窗口为 `2026-12-17T02:40:18Z to 2026-12-17T04:00:00Z`；首次说明验证命令因本机标准输入编码失败，未执行发布，显式使用 UTF-8 后成功。
+- [运行 49961704500](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49961704500) attempt 1 固定使用 `b2cb0e73c30c0362acd56450114e497209f2c62f`，已读回待审批 Environment 为 `aca-test`，评论 `approve 49961704500/1`。未执行审批；当前不是部署成功。第一次批准后需等待外壳就绪、安全录入 `app-database-url` 并完成约定权限核查，才可进行第二审批；窗口截止北京时间 12:00。#1 阶段评论未同步。
+
+#### 2026-12-17：首次 prepare 成功，第二次审批前对账
+
+- 10:49 +08:00 核对运行 `49961704500/1`：独立 `aca-test` 审批已记录 `approve 49961704500/1`，候选与 prepare 成功，`aca-bootstrap-images-1` artifact 未过期，`aca-test-bootstrap` 待审批。Azure 旧三 App 仍在运行；web 检查点为 `images`。keepalive 属于本 run，`Stopped/Succeeded`，无 ingress，唯一 revision 零副本；迁移 Job 尚无新执行。
+- 两个尚未满足的前置条件：管理员须在 keepalive 外壳安全添加 `app-database-url`（只查元数据，未读取任何值）；bootstrap 发布服务主体在 keepalive 上没有单资源 `JumpStar Sandbox Bootstrap App Operator`，目前继承资源组的临时 App Creator 和 ACA Async Reader。应先仅补 keepalive 单资源角色、核验传播，再撤销临时 App Creator，保留 Async Reader。未执行 RBAC 写入、Secret 录入或第二次审批。
+- 11:13 +08:00，用户报告 Portal 配置完成。只读复核：发布主体仅在 `ca-sandbox-keepalive` 上具有直接 App Operator；资源组级 Temporary App Creator 已撤销，ACA Async Reader 保留。外壳仍 `Stopped/Succeeded`、零副本、无 ingress，存在必需 Secret 名称（值未读取）；旧三 App 正常，web 检查点仍为 `images`，迁移 Job 无新执行。[运行 49961704500](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49961704500) attempt 1 只等待 `aca-test-bootstrap`。可由独立审批人确认维护条件及无并行写入后审批；尚未停站、迁移或验证新版本。
+
+#### 2026-12-17：第二次审批后的 `http_403` 与停站对账
+
+- [complete job](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49961704500/job/154000366024) 在 `03:18:03Z` 退出 1。两个 Environment 皆存在独立审批记录，运行已完成且没有重跑。Azure web 检查点归属本 run 且为 `inspect`，无日常水位；四 App 均 `Stopped/Succeeded`、所有 revision 零副本。临时下载同一运行的受信清单，在隔离目录比较后销毁：旧三 App 的镜像 digest 均等于原清单基线，keepalive digest 等于候选 backend。
+- 确认只有一项本轮迁移 Job 执行，镜像与清单一致，固定命令 `python -m backend.cloud_release`、动作 `preflight`、关联 ID 和候选 SHA 均匹配，`03:17:28Z` 启动、`03:17:55Z` 结束、`Succeeded`。该动作只检查现有 `0004_pat_credential`、完整结构和所查空闲快照，不执行 Azure MySQL DDL 或创建门闩；未见 `bootstrap`、`upgrade` 或应用镜像更新。活动日志读回三 App stop、检查点写入和该唯一 Job 启动。成功快照不代表所有外部操作均已对账。
+- 失败边界是 `inspect` 阶段的预检完成与受信回执读回；按失败时间和代码顺序优先排查发布身份的 Log Analytics 资源上下文查询，通用 `http_403` 无法证明具体请求或 RBAC 条件。日志工作区角色及条件仍存在，工作区要求工作区权限。现有操作者身份对目标工作区和资源上下文的精确回执查询均成功返回零行，未得到回执；不以操作者权限代替发布身份。Azure CLI 扩展未安装，改用现有 `az rest` 对 Log Analytics 发只读查询；未安装扩展、未写入日志设置或 IAM。
+- `inspect` 状态不可盲重跑。优先请求环境负责人确认无并行发布、Job 或外部未决写入，并明确授权恢复旧三 App；恢复只启动原有 API → worker → web，keepalive 保持停止，保留检查点和失败证据，不启动迁移、不改 Secret 或权限。实际恢复和健康验证未执行。
+
+#### 2026-12-17：保持停机，定位 `403` 至 Log Analytics 查询
+
+- 用户于 11:27 +08:00 明确接受本维护窗口内继续停机，只读排查。[对账证据](../evidence/aca-cloud-deployment/dev-readonly-complete-20261217/diagnostic-results.txt)对应实际受信 SHA `b2cb0e73c30c0362acd56450114e497209f2c62f`。本轮以 Windows 上现有 CLI 会话执行 `az rest` ARM/Graph GET 和只读 Log Analytics POST，不使用发布身份 token，不写资源。
+- **403 位置已定位**：仅有的预检 Job 在 `03:17:55Z` 成功结束；Entra 审计显示发布身份于 `03:18:02Z` 成功获取 Log Analytics API 凭据，紧接着 `03:18:03Z` runner 返回 `http_403`。受信脚本 `Azure.migration` 仅在读取 Job 的 `Succeeded` 后才调用 `job_result` 获取此凭据并 POST 资源上下文日志查询。届时没有迁移 DDL、没有封门；不是 OIDC 登录失败或 MySQL 预检失败。
+- **实际回执已读回**：用当前操作者在工作区和 ACA 环境上下文均查得唯一预期回执 `legacy_snapshot_unfenced`，关联 `49961704500-1-preflight`，从 `0004_pat_credential` 到 `0009_keepalive_rules`。原样重放受信 KQL 成功；目标资源和 ABAC 的环境、Job、容器字段逐一相符。日志在 `03:22:31Z` 才入库，晚于 runner 的 `403`；缺行应触发等候，不会生成 `403`，因此摄取延迟不能解释此次拒绝。成功预检不代表未来写入或外部操作终态。
+- **确切缺失权限尚未证明**：发布主体有工作区 `query/read` 与行/表受限 `tables/data/read`，但 ACA 环境直接角色只含 `managedEnvironments/join/action`，无资源上下文日志读取授权；同时 Log Analytics API 提供应用 `Data.Read` 角色，当前主体没有该应用角色。不能仅凭缺项断言任一为根因或应立即赋权。工作区未配置 `LAQueryLogs` 审计，受信脚本只保留 `http_403`；现有操作者成功不能代替发布身份验权。
+- 推荐在另获授权的隔离只读探针做单变量对照：以等效受限身份分别请求现有资源端点、同一工作区端点，记录 HTTP 状态和安全错误码，并验证无关表和无关行不可读；仅按实测确认修复，不擅自添加宽泛 Reader、修改 ABAC、创建长期凭据或修改现有信任。即使日志访问修复，当前 `inspect` 也不接受重跑；先交环境负责人及独立验证确认恢复/续跑方案和实际维护窗口，保留失败检查点和证据。
+- 03:29:44Z 最后读回四 App 仍停、`inspect` 未变、原运行仍是失败的 attempt 1。未恢复、未重跑、未改权限或数据库。MCP 未发现 `add_issue_comment`，本阶段本机结论未同步 #1。
+
+#### 2026-12-17：隔离权限探针准备
+
+- 用户于 11:36 +08:00 授权只读权限探针并询问能否跳过回执。预检回执是停站后证实源/目标版本、旧库结构及所查工作空闲的发布门禁，不应为绕过 `403` 忽略；实际预检通过不等于任意未来时刻依然空闲。
+- 11:37 +08:00 复核运行仍为失败的 attempt 1，四 App 均停、`inspect` 和日常检查点未变。当前操作员为用户身份，不是发布服务主体；原 runner 已结束，不能用其短期 OIDC 身份复测。当前用户名下成功查询不能代替受限身份验权。
+- 只读核对可对照的发布身份授权：目标 Log Analytics 工作区有一条直接条件化迁移日志角色，ACA Environment 有一条直接 join 角色；探针拟使用独立临时 Entra 应用/服务主体、单独 GitHub 分支和 Environment、精确 OIDC 联合凭据，并只复制该两条受限授权，分别查询同一只读回执的资源及工作区端点并检查越权拒绝。拟用标识 `aca-log-probe-49961704500` 的同名应用、分支和 Environment 均未发现；不代表有权操作任何其他资源。
+- 本次授权覆盖只读探针；鉴于实施需新建远程身份、OIDC、临时角色分配及 GitHub 工作流/Environment，且此前承诺临时云端配置先逐项确认，具体创建及清理权限待用户确认。当前没有创建资源、赋权、触发工作流、改变任何现有信任或读取业务凭据。探针结果仍不等于原发布身份实测；`inspect` 状态不可重跑，恢复/续跑需单独方案和授权。
+
+#### 2026-12-17：隔离探针完成并清理
+
+- 用户随后授权创建及清理上述临时资源。独立无密码身份仅复制工作区条件化日志角色及 ACA Environment join 角色；临时 GitHub Environment 限定专用分支，OIDC 限定固定工作流 SHA。探针 [Actions 运行 49970386994](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/49970386994) 完成，仅为只读诊断，不代表发布成功。
+- 同一受限身份查询预检回执：ACA 环境端点返回 `403 InsufficientAccessError / AuthorizationFailedError`；工作区端点返回 `200` 且唯一预期回执匹配。测试的其他日志行和另一日志表均返回零行；操作者正对照分别为 191 行和 38424 行。验证范围仅限本次谓词与表，不推断所有数据均不可读。
+- 证据详见 [隔离探针结果](../evidence/aca-cloud-deployment/dev-readonly-complete-20261217/isolated-log-probe-results.txt)。结果证实该受限身份的端点授权差异，但未证明具体缺少哪个权限，也不是原发布身份完整有效权限的实测。建议评估在保留现有 ABAC 和回执校验前提下改为工作区上下文查询；不得跳过预检或直接重跑现有 `inspect`。
+- 临时两条角色、OIDC、应用及服务主体、GitHub Environment 和 secrets、远程分支及本机专用工作树和分支均已删除并核验。过程中的更新输出解析和首次清理核验失败已在证据中如实记录并通过后续读回核实。未启动应用、修改检查点、访问数据库或重跑发布；最后一次停机状态仍以 11:37 的核对为准。恢复/续跑须先完成安全设计、审批及环境状态复核；MCP 未发现 `add_issue_comment`，本阶段尚未同步 #1。
+
+#### 2026-12-17：日志回执修复与 `inspect` 恢复输入核对
+
+- 用户于 11:59 +08:00 授权制定并实施修复与恢复方案，随后确认当天整个下午可更新。此为维护时间可用性，不是某候选的 Release 说明、两次 Environment 审批或外部写入者终态的证明。沿用 `agents/aca-actions-existing-env`（基线 `41796c0`）与 #1；MCP 已读取 Issue 与近期阶段评论，未提供评论写入工具。
+- [需求 r17](../requirements/req-aca-cloud-deployment.md) AC-03a/08a/09/10a/11a/13 与[获批设计 r13](../design/design-aca-cloud-deployment.md)要求受限日志回执、固定清单、独立审批和失败关闭。日志改用已获准的同一工作区及同一行级角色，不增加权限，不改变回执及迁移门禁。r13 没有允许另一 run 接管 `inspect`；不可把本次一般授权或下午窗口视为已批准具体接管协议。
+
+| 顺序 | 文件/任务 | 前置 | 预期及验证 |
+| --- | --- | --- | --- |
+| 1 | 发布脚本、两套受信工作流及 caller 模板 | 已完成隔离探针 | 显式配置工作区，精确查询环境/Job/容器/执行，拒绝无权限、错误回执或上级 Secret 回退；保留当前固定入口（AC-09/10a）。 |
+| 2 | 发布测试、README 与运行证据 | 1 | 核验缺项、错误端点权限、空回执等待、唯一回执及当前流程不绕过门禁；执行现有发布/迁移回归（AC-03a/08a/10a/11a/13）。 |
+| 3 | 本记录的 `inspect` 恢复方案 | 原运行、回执及本轮修复 | 明确不能直接重跑、重建冒充或改 tag 放行；为拟议接管列出实际对账、设计批准、独立验证与两次审批；本轮不改 Azure 状态（AC-08a/11a/13）。 |
+
+**本地实现与验证（12:06 +08:00）**：共用脚本以 `ACA_RELEASE_LOG_WORKSPACE_ID`（工作区 `customerId`）查现有工作区。查询使用日志 `_ResourceId` 匹配获准的 ACA Environment 完整 ARM ID，并保留 Job、容器、执行和回执校验；403 明确报工作区权限拒绝，缺行有界等待，不回退资源端点。首次与日常模板逐名传入且候选 job 共享同名 Secret 回退守卫；bootstrap 新清单绑定工作区，原 `v0.1.3` 的旧清单不能当成新配置下的清单。正式 caller、固定 Tag、Azure RBAC 和 OIDC 未更改。
+
+- [开发证据](../evidence/aca-cloud-deployment/dev-log-workspace-fix-20261217-1206/validation.txt)：现有 pytest 发布/迁移回归 **158 通过、5 跳过**（无获准专用 MySQL），YAML、Python 及 `git diff --check` 通过。初版 `EnvironmentName=ARM 名称` 在实测漏掉回执；修正按实测字段 `_ResourceId` 后，操作者通过最终生产函数查得唯一准确历史预检回执。未验证本轮真实发布身份、Environment 注入、新候选或独立 Test。
+- 同轮只读确认四 App 均停、各 revision 零副本，原 `inspect` 与未过期 artifact 元数据匹配，无日常检查点。自故障步骤开始只看到一条匹配的 `preflight` 执行且已成功。没有读取 Secret 值或直接查写数据库；这些证据不能替代对外部写入者、当前 schema 和执行终态的正式对账。未发布、提交、推送、迁移或启动旧 App；#1 评论待同步。
+
+**`inspect` 恢复提案（待 Architect 定稿和人类批准，不是执行指令）**
+
+1. **重建对账包，不改现场。** 对照不可变 `v0.1.3`、run `49961704500/1`、原可信 SHA、已有 `inspect` 上的 manifest digest 与原始 ZIP 字节、候选及旧 App 指纹，验证现存 keepalive 外壳、专用身份及安全录入 Secret 的元数据。环境负责人核验全部 ARM/Job 终态、无并行写入者及旧操作外部结果；发现未知/异常立即停止。历史 `legacy_snapshot_unfenced` 只作为对账线索，不代替新鲜预检。
+2. **推荐走新正式候选的一次性接管，不重新标记旧 Release。** 这是对 r13“同 run 续跑”的例外：旧 run 固定旧 SHA、窗口和审批，无法采纳修复。由 Architect 设计仅匹配上述旧 run、attempt、`inspect` 和证据的单次状态转换，以新候选 main CI、审阅后的固定 SHA 和精确 OIDC 作为新写入边界；旧 Tag、运行、清单及检查点原值保留为证据。复用同一串行组、唯一 caller 和两次独立审批；第一阶段只核对及产出真实新候选的固定镜像，不能重建冒充原 digest，不重新创建 keepalive 或改其 Secret；门禁/DDL 前不把检查点伪造为干净的 `images`。旧写入入口不得与新方案并存；实测挂起、过期、错候选、状态变更或审阅缺失会拒绝接管。
+3. **第二次独立审批后才重新取证并升级。** 在明确起止 UTC 的窗口内，用已批准固定镜像执行新的只读 `preflight`，在实际 Job 终态和工作区唯一回执均有效、四 App 仍停且零副本、旧结构和缺少门禁表得到证实、无在途/旁路写入时，方可进入锁内封门和迁移。保留现有四 App 健康、开门和真实候选水位验证；任何门禁缺项、部分 DDL 或结果未知均停止，不重跑、不降级。
+4. **单独审批的保底恢复。** 若无法及时完成接管设计及验证，人类可另行选择恢复旧站，但只有在确认无门禁/DDL、当前库与旧镜像兼容且旧操作已对账后才允许恢复旧三 App，keepalive 外壳仍停；这不是继续发布必须做的步骤。本轮用户未要求启动旧站。
+
+本地日志修复可交 `SDLCRole_Test` 独立验证（启动 Job 前配置校验、工作区授权、隔离、真实回执和停机/恢复后的 Web smoke）；接管设计仍须交 `SDLCRole_Architect`，不得用本次本地通过替代。发布、PR、修改 Azure/GitHub 配置及恢复实际执行仍需对应授权和已批准候选。
+
+#### 2026-12-17 18:28 +08:00：日志修复 PR #23 已合并
+
+- 按用户 18:26 对本次日志修复的明确授权，在原任务分支提交 `ed7360ded48b0a9a1b4a003eff5b16f4eb8e7e24`、非强制推送并创建 [PR #23](https://github.com/JumpStarGroup/copilot_sandbox/pull/23)。PR 于 18:33 +08:00 合并，main 合并提交 `2447799994bf2eb6c5767c61371af4236fca7618`；PR CI 与合并后 main push 的 Backend checks、Web build 均成功（run `50031622545`、`50032618495`）。本机分支保留在原任务分支，已 fetch 并验证该合并提交包含当前分支内容；只保留本机开发记录未提交。
+- 提交前核对七份实现/配置/测试 SHA-256 与验证证据一致，并复跑 `.venv\Scripts\python.exe -m pytest -q -rs tests\test_aca_release.py tests\test_migrations.py`：158 通过、5 跳过（专用 MySQL 未配置）、57 条既有 Alembic 弃用警告，退出 0。
+- 合并不代表日志修复已启用：只读确认 main 正式 caller 仍固定在旧 bootstrap SHA `b2cb0e73...` 且未映射新工作区 Secret；`aca-test` 与 `aca-test-bootstrap` 均无 `ACA_RELEASE_LOG_WORKSPACE_ID`。仓库 OIDC subject 自定义结构仍在，但本机 Entra 应用只读查询返回 `TokenCreatedWithOutdatedPolicies`，本轮无法核实新 SHA 的联合信任。未更新 Environment、OIDC、caller、Release 或 Azure 状态。
+- 既有 `v0.1.3` 事件即使重跑也仍使用旧 caller/受信 SHA；新代码亦绑定包含工作区 ID 的新 manifest，不能用旧 manifest 冒充新制品。bootstrap 只接受固定首次版本，且 prepare 明确阻断 `inspect`，所以该 PR 没有恢复能力。不得通过重新标记、清除/改写检查点或重跑来绕过。
+- 下一步需 Architect 设计并批准一次性恢复/接管协议，Test 对当前内容独立验证，再按实际合并 SHA 更新 caller 与两处 Environment/OIDC 信任。旧的 `legacy_snapshot_unfenced` 不是当前空闲证明。若继续部署，另须新版本、当次双 Environment 审批、维护窗口及环境负责人对账。Issue #1 阶段评论暂不可同步：已发现的 GitHub MCP 工具没有 issue-comment 写能力；按项目规则未以 `gh` 替代。
+
+#### 2026-12-17 19:35 +08:00：恢复执行前完成只读对账
+
+- 用户于 19:31 明确授权执行修复；该授权不解除已批准设计的迁移门禁，不是新候选的双审批或生效时间窗口。[本轮对账证据](../evidence/aca-cloud-deployment/dev-inspect-reconcile-20261217-1935/validation.txt)：读取原 ZIP 字节并校验 `inspect` 清单哈希、候选、说明和原 attempt；四 App 仍停且零副本，原三 App 镜像和配置指纹匹配，keepalive 外壳符合原镜像和 Secret 名称。原指定 Job 此后仅有一条匹配的成功 `preflight`，未观察到 fence/upgrade；没有用历史回执断言当前 schema 或排除其他写入者。
+- 用 Azure Monitor 诊断设置与按环境完整 ARM ID 的历史回执交叉确认目标工作区；本轮初次只读检查只匹配独立 console 类别，现场使用 `allLogs` 类别组，已通过读回和精确查询核验。两个 Environment 保持具名审核、防自批、防管理员绕过和仅 `v*` tag，工作区配置仍未录入。Entra 应用读取仍因 `TokenCreatedWithOutdatedPolicies` 拒绝，需在获准管理员会话重新认证后核验 OIDC；签发 CLI token 成功不代表 Graph 查询成功。未执行写入、改配置、启动 App 或 Job。
+- **交 Architect 的具体缺口**：r13 的同 run 续跑不能采用新脚本，直接切 caller 指向 #23 合并 SHA 仍会拒绝接管。请只设计一次性从原 `v0.1.3` 的精确 `inspect` 证据接管，不删除原证据、不复制旧批准、不重置为 `images`、不新建 keepalive 外壳。为新候选绑定原失败证据与新固定镜像，验证唯一发布入口和外部写入者已隔离；在明确新窗口与当次两次独立审批后执行新鲜预检，成功才能封门并升级；状态不符、部分 DDL 或结果未知均停止。设计、独立验证与环境执行不混为同一批准；保留现有 caller、OIDC、原检查点和运行。#1 仍无可用 MCP 写入工具。
+
+#### 2026-12-17 19:52 +08:00：r14 inspect 接管实现（进行中）
+
+- 角色：`SDLCRole_Dev`。输入为 [需求 r17](../requirements/req-aca-cloud-deployment.md)、[已批准设计 r14](../design/design-aca-cloud-deployment.md#r14v013-的-inspect-一次性接管已批准)、项目工作流和 README；用户于 19:50:56 明确批准 r14，于 19:52:58 要求立即实施。沿用 `agents/aca-actions-existing-env`，基线 `HEAD=ed7360ded48b0a9a1b4a003eff5b16f4eb8e7e24`、`origin/main=2447799994bf2eb6c5767c61371af4236fca7618`；保留先前本机 Dev 记录改动。
+- **依赖有序实施清单**：
+
+| 顺序 | 文件/任务 | 前置 | 预期结果 / AC / 验证 |
+| --- | --- | --- | --- |
+| 1 | `scripts/azure/aca_bootstrap.py`：固定恢复候选、旧 run/checkpoint/manifest 验证、源码 archive 等价及复用镜像、恢复 artifact、重入失败关闭 | r14 已批准；保留旧首次流程语义 | 仅允许 `inspect` 一次性接管；原 checkpoint 不改；新阶段由独立 tag 绑定；AC-07a/08a/10a/10b/11a/13；定向单测 |
+| 2 | `.github/workflows/aca-bootstrap-trusted.yml`：第一审批后只读准备/artifact；第二审批后重新核验证据并 preflight，再按 checkpoint 状态执行后续迁移/发布 | 1 | 错误阶段无写 Job/DB/App；新旧 artifact 和 attempt 绑定；AC-08a/09/11a；YAML/actionlint（若可用）及工作流静态测试 |
+| 3 | `tests/test_aca_release.py`：覆盖旧检查点准确绑定、原 artifact digest/目标投影/notes、archive 内容差异、外壳原 run、tag 不覆盖、失败/取消/unknown 不重放、审批门禁及正确阶段顺序 | 1–2 | 不弱化既有首次 bootstrap 和日常发布断言；运行发布/迁移定向套件 |
+| 4 | README 首次恢复说明及本记录 | 1–3 | 明确新流程及不可绕过项；链接检查、`git diff --check`、当前内容标识和真实验证结果 |
+
+- 不创建任何 Azure/GitHub Environment 配置，不运行正式发布或 Job，不读取 Secret，不创建/修改/清理云资源，不改原 `bootstrap-checkpoint`，不迁移数据库。真实 Entra/OIDC 当前读取前置、真实 artifact/ACR/身份/审批以及 MySQL 专用验证仍按 r14 门禁另行执行。
+- 当前状态：本机实现和 Dev 验证已完成，等待 SDLCRole_Test 独立验证；不等于已获云端启用。当前授权窗口截至 21:00，恢复完整工作流预算要求至少 50 分钟准备及 85 分钟执行，因此窗口内不能开始实际发布；需要新窗口时须重新确认并刷新固定候选。
+
+#### r14 本机实现与 Dev 验证结果
+
+- **实现**：
+  - 受信候选收窄为固定恢复 Tag `v0.1.4`、迁移源/目标及本次授权 UTC 窗口；仅这个候选可进入恢复命令。
+  - 第一次审批后的工作流只读核对固定原 run/attempt/candidate/trusted SHA/失败状态与唯一 attempt、immutable Release/Tag、原检查点和 ZIP SHA-256、旧 target 字段投影、三 App 基线/配置、keepalive 原 run/Secret 名称、Job 模板和唯一成功历史 preflight 回执；历史日志使用 run 时间范围及现有工作区身份。
+  - 使用原候选与新候选相同 Git archive 允许根，逐项比较路径、类型、权限及内容 SHA-256；原 ACR backend/web digest 只读检查仓库存在性及 Linux/amd64，不构建、不推送、不创建新 App。上传绑定新 attempt、两份构件摘要及恢复 target 的不可变恢复 artifact。
+  - 第二审批后的命令重新验证两次新 attempt 审批、所有原/新证据、窗口预算和现场；第一次 Azure 写入前写专用 `bootstrap-recovery-checkpoint=inspect`，原 `bootstrap-checkpoint` 必须始终逐字不变。状态严格按 `inspect → preflight → fence → upgrade → update-* / start-* → reopen → verify` 前置记录；未知/失败重跑均阻断。最终只在读回原 tag 与中间状态后写 `verified` 和新 Release `closed` 水位，保留无关 tag。
+  - 修正共享 `job_result()` 支持受校验的有限历史时间区间，同时保留原两小时默认查询；更新 README 的接管步骤和窗口约束。
+- **测试差异**：更新首次候选版本测试；新增源码归档内容/权限/时间戳、旧 target 投影、新旧 artifact 绑定、原运行/attempt/workflow/Tag 固定、历史 Job 命令/环境/回执、审批前无 Azure 访问、恢复 tag 顺序/保留、窗口预算及工作流 gate 测试。未削弱既有断言。
+- **开发验证证据**：[最终验证日志](../evidence/aca-cloud-deployment/dev-r14-inspect-recovery-final-20261217/validation.txt)、[内容 SHA-256 清单](../evidence/aca-cloud-deployment/dev-r14-inspect-recovery-final-20261217/content-manifest.json)。分支 `agents/aca-actions-existing-env`，基线 HEAD `ed7360ded48b0a9a1b4a003eff5b16f4eb8e7e24` 加本地未提交改动。`.venv\Scripts\python.exe -m pytest -q -rs tests\test_aca_release.py tests\test_migrations.py`：**182 passed、5 skipped**，退出 0；5 项均缺获准独占 MySQL 测试库。现有 **57** 条 Alembic `path_separator` 弃用警告。`py_compile`（两个受影响 Python 模块及测试）和 `git diff --check` 均退出 0。Actionlint 与 YAML parser 本机不可用，未安装新工具；工作流静态结构由新增 pytest 覆盖，不声称完成 actionlint/schema 验证。
+- **未执行/风险**：未调用正式 caller、未创建 Release、未审批/更新 Environment Secret/OIDC/caller、未获取新云端令牌、未启动 Job/App、未改任何 Azure tag/数据库/检查点。Test 尚未独立核验真实 GitHub runner、Environment 注入、OIDC、ACR、日志 ACL、MySQL 专用库及 Web 旅程；当前授权窗口也不足以满足完整 85 分钟执行预算。不得从本机测试推断云端可发布或数据库状态安全。
+- **交 Test**：请 SDLCRole_Test 按已批准 r14 对当前未提交内容独立重建后端发布/迁移门禁，审阅工作流双审批与恢复阶段故障注入/重跑门禁，并按适用授权核验新候选的工作流与 Web smoke。通过后才可进行获准的 Environment/OIDC 配置；正式运行仍须新的充分窗口、两次当次审批、环境负责人对账及新鲜预检。Issue #1 开发阶段评论待同步。
+
+#### 2026-12-17 20:13 +08:00：r14 独立验证缺陷返工
+
+- 角色 `SDLCRole_Dev`；用户要求立即修复。沿用本节上方的分支、基线、[需求 r17](../requirements/req-aca-cloud-deployment.md)和已批准 r14；新增输入为[独立报告 test-r14.1](../testing/test-aca-cloud-deployment.md#r14-一次性接管独立验证2026-12-17-2007-0800)及已核对的 [#1 缺陷评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7805523355)。两项均为实现与已批准设计不符，不改变设计、候选、窗口或审批。
+- 实施顺序：① `aca_bootstrap.py` 使用当前 run 和精确 attempt 双读，拒绝历史 rerun 或固定候选/受信工作流变化（QA-R14-01，AC-07a/10a/13，实测 GitHub GET 与负例）；② 复用 `aca_release.py` 的 Job start/执行读回，传回实际执行 ID，在恢复路径中新预检和封门校验允许的精确执行清单（QA-R14-02，AC-03a/11a/13，终态额外执行、缺页与身份不符的内存回放）；③ 同步发布说明，重跑定向回归并交 Test 复验。日常发布、工作流、真实云端配置和数据库不改；新维护窗口待人类确认。
+- **修复**：① `aca_bootstrap.py` 使用编号 attempt API 和当前运行 API，分别约束运行 ID、attempt、事件、状态、结论、候选 SHA 和唯一固定工作流；以编号 attempt 的时间范围核对历史回执（两个实际 API 的 `updated_at` 不同，未比较整份响应）。② 保留历史预检已验证的执行 ID；`aca_release.py` 的新 Job 执行入口复用既有读取和回执校验，返回同一个已验证的执行 ID，日常 `migration()` 仍只返回回执。新预检启动前要求仅有历史 ID；封门标记前及 `bootstrap` 请求前均要求原、新两个成功 ID，拒绝额外执行、分页不全、缺失、重复、身份替换或状态变化。只读复核不是原子锁，仍要求隔离旁路写入者。更新 [README 接管说明](../../README.md#v013-inspect-一次性接管r14-已批准)；不更改获批设计、现有工作流、数据库协议或测试报告。
+- **验证**：从仓库根执行 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short -rs tests\test_aca_release.py tests\test_migrations.py`，Windows Python 3.12.10，进程清除外部数据库、GitHub 和云配置，以 SQLite/合成证据运行，退出 0，**196 passed、5 skipped**（未配置获准的专用空 MySQL 库），57 条既有 Alembic 弃用警告，[日志](../evidence/aca-cloud-deployment/dev-r14-qa-fix-20261217-2013/pytest-final.txt)。净增 14 个测试实例，覆盖额外成功/失败执行、分页、缺失/替换/重复 ID、历史变化、封门前竞态及仅两次已验证预检时的正例；保留现有断言。手动调用真实 `original_release_evidence()`，替换 GitHub transport 为 `gh api --method GET`，原 run、编号 attempt、不可变 Release、Tag 和原说明实测通过；用合成 checkpoint，不作为真实 Azure tag/构件证据。[只读记录](../evidence/aca-cloud-deployment/dev-r14-qa-fix-20261217-2013/github-contract.txt)、[静态检查](../evidence/aca-cloud-deployment/dev-r14-qa-fix-20261217-2013/static.txt)均退出 0。用[当前候选清单](../evidence/aca-cloud-deployment/dev-r14-qa-fix-20261217-2013/candidate.txt)区别前一轮失败内容。
+- **交 Test**：两项缺陷在开发验证通过，尚须独立重验真实接口和额外 Job 阻断；真实 Azure Job/日志 ACL、OIDC、ACR、MySQL 和 Web 未测。原窗口总长 75 分 47 秒，不够 85 分钟执行预算，仍需获批新窗口、更新固定授权范围并重新验证。未提交、推送、创建 Release、修改云端配置/检查点、启动 Job/App 或写库。
+- **Issue 同步**：按授权用 `gh` 追加并用 MCP 读回 [#1 修复及复验交接](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7805655948)（ID `7805655948`）；未改正文、状态或标签。
+
+#### 2026-12-17 20:23 +08:00：按用户决定延长 r14 操作窗口
+
+- 用户于 20:21 +08:00 明确将窗口延至“12点”；按北京时间 2026-12-18 00:00 解读，原窗口起点保留 `2026-12-17T11:44:13Z`，新终点 `2026-12-17T16:00:00Z`。这是操作时段决定，不替代技术批准、独立 Test、两次当次环境审批、业务接受或部署后验证。
+- **实施清单**：1) `scripts/azure/aca_bootstrap.py` 固定上限更新至新 UTC 截止、保持 50/85 分钟预算，验证超窗/足额边界及原始测试；2) `README.md`、本设计记录及本开发记录同步新授权范围，保留原始窗口历史；3) 更新最终内容指纹，提交 Test 独立复验。AC-07a/08a/09/10a/10b/11a/03a/13；本次不变更工作流调用 SHA、审批逻辑、目标/数据或普通发布语义。
+- 云端入口仍未进入执行阶段：当前 caller 仍固定旧受信 SHA；新受信修复尚未按 r14 经过合并和 CI，GitHub Environment/OIDC 工作区信任仍未准备及核验。未授权或未完成这些保护之前不得创建/发布候选或启动 Azure Job。没有提交、推送、PR、Environment/OIDC 变更、发布、App/Job 启动、tag/checkpoint 或数据库写入。
+- **开发验证**：从仓库根执行 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short -rs tests\test_aca_release.py tests\test_migrations.py`，Windows Python 3.12.10，进程清除外部 DB/Azure/GitHub 变量，退出 0，**196 passed、5 skipped**（专用空 MySQL 未配置），57 条既有 Alembic 弃用警告；日志为 [pytest](../evidence/aca-cloud-deployment/dev-r14-window-extension-20261217-2023/pytest.txt)。新增边界断言覆盖新截止精确通过、早于起点及晚于截止拒绝、窗口内候选允许。`py_compile`、`git diff --check`、改动关联段落链接及 README/代码 UTC 边界核验通过；[静态日志](../evidence/aca-cloud-deployment/dev-r14-window-extension-20261217-2023/static-final.txt)。一项未限定范围的历史全文链接探测命中既有开发文档对缺失旧证据的引用；未纳入本次范围，未改动。
+- **当前工作树指纹**：[窗口更新候选清单](../evidence/aca-cloud-deployment/dev-r14-window-extension-20261217-2023/content-manifest.txt)。此改动尚未经过本轮独立 Test、受保护 PR、合并 SHA 和 main CI；旧 Test 结果不可作为当前完整内容的独立签署。用户延长至午夜后，恢复操作窗口理论长度 4 小时 15 分 47 秒；仍需实际审批排队与现场前置全部满足。
+- **Issue 同步**：按授权用 `gh` 追加并核验 [#1 窗口延长及交 Test](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7805865265)（ID `7805865265`）；未新建 Issue 或改正文/状态/标签。
+
+#### 2026-12-17：r14 已验证候选交 PR 审查
+
+- 用户明确授权提交、推送当前已验证候选并创建受保护 PR；未授权本轮合并。提交前逐项核对 [Test 候选指纹](../evidence/aca-cloud-deployment/test-r14-window-extension-20261217-2028/candidate-sha256.txt)与当前文件一致，且 [Test 报告](../testing/test-aca-cloud-deployment.md#r14-窗口延长候选独立复验2026-12-17-2031-0800)最终哈希一致。独立验证为 196 passed、5 skipped 和 12 个合成恢复回放通过；跳过不代表真实 MySQL 已验证。
+- 在原分支 `agents/aca-actions-existing-env` 提交并推送 `ae7a3ca1e9af48646c7aeda720ac74b69522da13`，远端读回一致；创建 [PR #24](https://github.com/JumpStarGroup/copilot_sandbox/pull/24)，目标 `main`。仅提交受信工作流、两个发布脚本、对应测试及 README；本机设计、Dev/Test 记录和被忽略的证据保留本地。正式 caller 未更改。
+- PR 初次读回为 open、`REVIEW_REQUIRED`；GitHub `rules/branches/main` 返回至少 1 个批准及 `Backend checks`、`Web build` 为必需检查；两项 CI 初次读回均未完成。经典分支保护接口返回 404，使用有效规则集读取，未将 404 写为没有保护。
+- 未合并、发布、修改 Environment/OIDC 或云资源，未启动 Job/App、写检查点或数据库。main 合并后的实际 SHA 和 push CI、工作区/信任配置、两次当次审批、现场对账、新鲜预检及真实迁移验证均未完成；不能以 PR 创建或本地验证代替。
+- 已按授权同步并读回 [#1 PR 阶段评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7806326449)；最新读回 `Web build` 成功，`Backend checks` 仍在运行，仍需独立 PR 审核。
+
+#### 2026-12-17 20:49 +08:00：PR #24 合并后配置与 Entra 阻塞
+
+- 用户确认 PR #24 已合并并要求继续。只读核对 PR 为 `MERGED`；实际 main 合并 SHA `9e2376040151ee52971ce150a2aaf5f89211701b`，与 `origin/main` 一致。其 main push run `50056564794` 完成，Backend checks 与 Web build 均成功。
+- 按用户此前授权，在配置前交叉核对 ACA Environment `cae-sandbox-sea` 的 diagnostic setting 唯一路由到 `log-sandbox-sea`，读回其 `customerId` 为 GUID 且与实际路由对应；未记录或输出该值。两个 Environment 各自的 `ACA_RELEASE_GITHUB_ENVIRONMENT_ID` 与 GitHub Environment ID 一致，且此前均缺少工作区 Secret。仅在 `aca-test`、`aca-test-bootstrap` 各新增 `ACA_RELEASE_LOG_WORKSPACE_ID`，随后仅以 Secret 元数据确认键存在，不读取值；未改其他 Secret/Variable、审批规则或 Azure 配置。首个 `gh secret set --body-file` 因本机 CLI 不支持该选项在发出请求前失败，未产生写入；改用无换行 stdin 后两个配置均成功并核验。
+- GitHub OIDC subject customization 只读确认 `repo`、`context`、`event_name`、`job_workflow_ref` 四个 claim keys。Azure CLI `az ad app list --filter "startsWith(displayName, 'aca')"` 的只读 Microsoft Graph 请求返回 `InteractionRequired / TokenCreatedWithOutdatedPolicies`；因此无法核验目标 Entra app、现有 federated credentials 或精确新 SHA subject。未尝试替代身份、绕过 Conditional Access 或改写 `ACA_RELEASE_OIDC_SUBJECT`。
+- 正式 caller `.github/workflows/aca-release.yml` 仍固定旧受信 SHA `b2cb0e73c30c0362acd56450114e497209f2c62f`，尚未映射新的工作区 Secret；由于新 SHA 联合信任尚未核验/更新，按 r14 顺序**不创建 caller PR、不发布 Release、不触发任何 Actions 部署**。未启动 Azure App/Job，未写 tag/checkpoint/数据库。用户授权的 Environments 工作区参数已完成；OIDC/新 SHA 信任及后续 caller 切换仍阻塞。
+- 证据：[PR 合并、配置和阻塞核验](../evidence/aca-cloud-deployment/dev-r14-postmerge-config-20261217-2049/validation.txt)。Issue #1 正文及最新评论已用 MCP 重新读取；等待将本轮阶段结论同步。
+- 下一步：请在获准的 Azure 身份会话中按既有 Conditional Access 流程完成交互式重新认证，并确认仍指向目标租户/订阅；**不要在聊天中提供任何凭据或 token**。Dev 随后只读核对确切 Entra 应用及两条现有 federated credentials，再按授权绑定本次 SHA 并设置两个 Environment 的 `ACA_RELEASE_OIDC_SUBJECT`。只有验证通过后才准备单独 caller PR；发布仍需其 main CI、双审批、现场对账及新鲜预检。
+
+#### 2026-12-18：四小时窗口及 Azure 登录复核
+
+- 用户于 09:57:45 +08:00 表示已执行 `az login`，并确认从现在起四小时可更新；按该消息时间记录窗口为北京时间 09:57:45 至 13:57:45，即 UTC `2026-12-18T01:57:45Z` 至 `2026-12-18T05:57:45Z`。按已批准 r14 更新固定窗口并重验，不更改设计的审批、预算和迁移条件。此决定不代替当次 Environment 审批。
+- 输入为已确认[需求 r17](../requirements/req-aca-cloud-deployment.md)、已批准[r14 设计](../design/design-aca-cloud-deployment.md)和上轮 Test 报告；保留当前同任务分支及本机已有文档改动。前次合并 SHA `9e2376040151ee52971ce150a2aaf5f89211701b` 的有效窗口已过，不能作为新窗口的受信 SHA。
+- 实施清单：① 更新受信脚本与 README 的精确窗口；② 在现有候选校验测试中以本次明确时间检查窗内和超界拒绝，保留 50/85 分钟预算测试；③ 独立于云端运行发布/迁移定向测试并记录当前候选；④ 交 Test 独立复验后，按对应授权走受保护 PR、合并后 CI，再配置真实合并 SHA 的 OIDC 信任及另一个 caller PR。
+- 重新登录后的 `az account show` 返回订阅 Enabled；但只读 Graph `az ad app list` 仍返回 `InteractionRequired / TokenCreatedWithOutdatedPolicies`，不能确认 Entra 凭据或切换信任。按既有记录发布应用显示名为 `github-aca-test-bootstrap`；该历史名称不代替当前只读身份和凭据核验。需用户按组织 Conditional Access 流程重新完成面向 Microsoft Graph 的交互认证，不能绕过策略。
+- 只读 GitHub 查询显示原 run artifact 元数据 `expired=false`、到期时间 `2027-03-17T02:43:48Z`；恢复 Release `v0.1.4` 查询返回 404，未证明同名 tag 空闲，也未重新验证 artifact 内容或当前 Azure 现场。未改 Azure/GitHub 配置、未发布、未启动 Job/App、未写检查点或数据库。
+- 本地实施已完成：受信脚本与 README 更新为上述 UTC 窗口；现有候选校验测试直接使用该人类确认的具体时间，验证准确窗口通过、提前或超出 1 秒拒绝，保留窗内正例与既有预算测试。本次不修改获批设计、工作流、数据库协议或测试报告。
+- 开发验证：仓库根执行 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short -rs tests\test_aca_release.py tests\test_migrations.py`，移除子进程 DB/Azure/GitHub 环境配置，退出 0、**196 passed、5 skipped**（未配置获准的专用空 MySQL 数据库），57 条既有 Alembic 弃用警告；详见[日志](../evidence/aca-cloud-deployment/dev-r14-window-20261218-0957/pytest.txt)。精确 UTC 窗口、50/85 分钟预算、语法、README 对照及 `git diff --check` 通过，见[静态检查](../evidence/aca-cloud-deployment/dev-r14-window-20261218-0957/static.txt)。实际未提交候选见[指纹](../evidence/aca-cloud-deployment/dev-r14-window-20261218-0957/candidate-sha256.txt)。
+- 交 `SDLCRole_Test` 独立验证当前新窗口候选；窗口候选未提交、未独立复验，不代表可部署。Graph 条件访问阻塞未解决，两次当次审批、现场对账、真实 OIDC、原构件和新鲜预检等仍须按 r14 执行。未创建 PR、Release，未改云配置或数据库。
+- 按既有授权同步并以 MCP 读回 [#1 窗口更新及阻塞评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7827586554)，未更改 Issue 正文、标签或状态。
+
+#### 2026-12-18 10:10 +08:00：执行前复核
+
+- 用户确认本次四小时窗口并要求立即执行；用户自己的终端已成功读取现有 bootstrap 发布应用，但当前 Dev 会话按提供的应用 ID 精确读取仍返回 `InteractionRequired / TokenCreatedWithOutdatedPolicies`（退出 1），尚未读到两条联合凭据。人类终端的应用读取不证明当前会话的 Graph 访问或实际发布 OIDC；不修改现用信任。
+- 候选中五份相关文件与 Dev 清单一致；`git diff --check` 通过。在仓库根重跑同一发布/迁移定向命令，退出 0，196 通过、5 跳过（专用 MySQL 未配置），见[复跑日志](../evidence/aca-cloud-deployment/dev-r14-window-20261218-0957/pytest-readiness-1010.txt)。当前候选两阶段入口的[固定时钟回放](../evidence/aca-cloud-deployment/dev-r14-window-20261218-0957/budget-boundary-1010.txt) 8/8 通过：开始前和截止时均拒绝，剩余恰好 50/85 分钟接受，少一秒即在触达外部读取前拒绝。本批准窗口的第二阶段最迟须在北京时间 12:32:45 满足入口条件，不预留审批或 runner 调度余量。
+- GitHub 只读复核：当前 main 仍为上一窗口的合并 SHA；本分支没有开放 PR；`v0.1.4` 远端 tag 尚不存在，近期四条正式发布运行均已终止（查询快照不是互斥或停写证据）。当前只完成 Dev 验证，独立 Test、受保护 PR 及新 SHA 信任仍待完成；未提交、推送、创建 PR、发 Release、跑正式 Job/App 或改检查点、数据库。
+- 已按既有授权同步并读回 [#1 执行前复核评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7827801094)。
+
+#### 2026-12-18 10:19 +08:00：用户选择先简化再恢复
+
+- 用户明确选择“现在就简化，接受可能延期”，基于此前展示的方向：维护窗口由 Release 说明提供，不再写死在受信代码；一次 Environment 审批替代本次接管的两次审批；保留固定受信 SHA、迁移前停写/预检及失败停止。这是对简化方向和审批减少的业务决定，不是对尚未形成的具体安全设计、部署或当次运行的批准。
+- 对照当前实现：`release_gate.cutover()` 已解析 Release 说明中的维护窗口并计算说明哈希，`Cutover.check_window()` 已检查窗口及预算；但 `aca_bootstrap.check_candidate()` 仍另外要求硬编码窗口且固定 `v0.1.4`，恢复流程、检查点与双环境凭据均依赖现行 r14。只删除硬编码或直接去掉一次审批不足以完成用户目标，也不能跳过对当次 run/attempt、Release 说明及候选的绑定。
+- 需 Architect 在现有 r14 基础上确定并呈请人类批准受影响的最小变更：一处环境审批如何覆盖只读准备及首次副作用、审批后重新绑定 Release/窗口/候选、窗口耗尽或说明变化如何失败关闭、既有失败 run/原检查点如何保持只读且防重入。还须明确正式 Release 已发布后窗口失效时的重新安排方式，处理固定恢复 Tag 与新候选版本约束，避免再次要求改受信代码；不假设 Release 说明不可编辑，也不重用过期审批。保留 OIDC 固定 SHA 和最小权限、实际现场隔离、新鲜预检、迁移失败/结果未知停止。
+- 已确认原固定窗口候选与[指纹](../evidence/aca-cloud-deployment/dev-r14-window-20261218-0957/candidate-sha256.txt)一致，按用户选择暂停交付并保留未提交改动及旧验证证据，不覆盖或伪称是简化实现。当前本机 Dev 会话 Graph 条件访问仍受阻，用户终端可读取发布应用；新简化方案仍须由获准管理员配置实际新 SHA 的信任，不能以本机订阅登录代替。
+- 下一步交 `SDLCRole_Architect` 修订同一[设计](../design/design-aca-cloud-deployment.md)，只审批本次受影响契约，批准后 Dev 在同分支修改并验证；独立 Test 和 PR/环境授权分别按项目规则完成。当前未更改发布工作流或现有云端配置，未提交、创建 PR/Release、启动 Job/App 或写数据库。
+- 已按既有授权同步并读回 [#1 简化与设计交接评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7827959779)。
+
+#### 2026-12-18：r15 开发输入核对与实施清单
+
+- 用户批准[设计 r15 §§0–4](../design/design-aca-cloud-deployment.md#r15-simplified-inspect-recovery)，并明确要求在原分支实施及交独立测试；[需求 r17](../requirements/req-aca-cloud-deployment.md)沿用。[#1 批准与交接](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7828513236)已读回。当前 `agents/aca-actions-existing-env`、HEAD `ae7a3ca`，含已记录的未提交窗口候选及设计、Dev/Test 文档；历史证据保留，不以旧通过证明 r15。
+- 实施清单（前一项完成后开展后一项）：① 恢复脚本校验发布事件说明、唯一恢复标志、动态窗口和较高版本，禁止 attempt 重跑（AC-07a/08a/11a；候选及重试测试）；② 合并成一个 `aca-test-bootstrap` job，先审核一次审批及 135 分钟，只读准备、上传 artifact，再检查完整证据及 85 分钟、各写入前重核授权和窗口（AC-03a/09/13；工作流及故障测试）；③ 保留旧检查点、原 digest、停写和双 preflight 历史及精确回执，任何未知状态阻断（AC-03a/10a/10b/11a；现有和新增故障测试）；④ 修订 README 的一次性恢复与改期操作，保留日常流程（AC-07a/10a/12；内容检查）；⑤ 执行发布/迁移定向测试与静态检查、保存本轮指纹和证据并交独立 Test。无需修改前端、后端业务 schema、迁移或依赖；真实 OIDC、专用 MySQL 和生产写入不属于本机模拟验证。
+- 未获准创建 PR、更新 Azure/GitHub 配置或发布。当前不改正式 caller；合入新受信代码后再按授权配置真实 SHA 和单独切换 caller。
+- **实施完成（仅本机）**：[受信工作流](../../.github/workflows/aca-bootstrap-trusted.yml)改为无 Azure 身份的 candidate 加单个 `aca-test-bootstrap` job，一次审批后按只读准备、上传恢复 artifact、重验并执行的顺序运行；[恢复脚本](../../scripts/azure/aca_bootstrap.py)将原始 Release 事件说明与实时说明绑定，要求唯一 `Recovery: v0.1.3`、较高的正式版本和动态窗口，拒绝重跑，入口要求 135 分钟、首次写入前重核 85 分钟、每次关键写入前重核候选/当次审批及窗口。保留原检查点和镜像、额外 Job 阻断、新鲜 preflight、封门/迁移及四 App 更新次序；首次检查点写入前额外重查停写与 Job 历史。日常工作流、正式 caller、业务数据库协议未改。
+- [README](../../README.md#aca-existing-release)改为单次审批、说明格式、一次 SHA 配置和可证明无副作用的改期流程；旧 `r14` 固定窗口实现及双审批候选被本次获批设计替换，历史证据仍保留。调用方真实 Secret 映射和云端信任仍待后续获准配置。
+- [发布测试](../../tests/test_aca_release.py)：将原唯一固定版本/窗口和双恢复 job 的断言替换为递增 Tag、事件说明及唯一恢复标志、单环境审批；新增重跑拒绝、135/85 分钟精确边界、说明/审批漂移、写前预算不足和 preflight 后窗口耗尽等故障场景。原双 preflight、额外执行、检查点与回执测试保留并适配新授权守卫。旧 Test 自有 `test-r14-20261217-2018/replay.py` 依赖已移除的固定版本常量及旧双阶段接口，未以旧结果替代当前候选独立验证；交 Test 重新建立本轮故障回放。
+- **开发验证**：仓库根目录，Windows，本机 `.venv`，子进程移除 `MYSQL_*TEST_DATABASE_URL`、`DATABASE_URL`、Azure/GitHub 发布环境变量，执行 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short -rs tests\test_aca_release.py tests\test_migrations.py`，退出 0，**223 passed、5 skipped**（五项均需专用 MySQL），57 个既有 Alembic 弃用警告；[最终日志](../evidence/aca-cloud-deployment/dev-r15-20261218/pytest-current.txt)。此前同轮中间结果保留，不作为最终指纹的测试结果。
+- 使用既有 Azure CLI Python 的 PyYAML 解析工作流并检查单 Environment、权限、artifact 顺序/ID 与 Python AST，`git diff --check` 退出 0，见[静态检查](../evidence/aca-cloud-deployment/dev-r15-20261218/workflow-static.txt)。`.venv` 不含 PyYAML 且未发现 `actionlint`；静态解析不等于 actionlint、真实托管 runner、Environment 审批或 OIDC 验证。最终实现及需求/设计输入的 [SHA-256](../evidence/aca-cloud-deployment/dev-r15-20261218/candidate-sha256.txt) 和[工作树](../evidence/aca-cloud-deployment/dev-r15-20261218/git-status.txt)已保存；HEAD 不代表含未提交修改的候选。
+- **交独立 Test**：重新核对 r17/r15 和当前指纹，独立建立后端发布/迁移门禁、精准 135/85 分钟边界、Release 说明及审批漂移、同一 job artifact、旧证据/外部写入者与失败关闭回放；再按设计做适用的维护期不可达、恢复后首页/API 专项及 Web 回归。真实专用 MySQL、GitHub 托管 runner 的审批/secret/OIDC、受限日志访问、现场原 artifact/写入者和真实部署尚未验证；不得以本地结果宣称业务接受或发布成功。本轮未提交、推送、创建 PR/Release、修改云配置或写库。
+- 已按既有授权同步并以 MCP 读回 [#1 输入核对](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7828531870)及[实现验证与交接](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7828678061)。
+
+#### 2026-12-18 11:20 +08:00：r15 受保护合入准备
+
+- 用户要求依次合入 r15、核验新 SHA 的 OIDC 信任、切换唯一 caller 并确认 `main` CI；正式 Release 和当次审批分别留给发布负责人及独立 reviewer。按 [Test 交接](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7828991179)，本次不等待额外的 5 项隔离 MySQL 测试；原停写、当次 preflight 和 schema 核验不变。
+- 原分支核对 Dev 清单 **11/11** 个 SHA-256 匹配。仓库根执行 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short -rs tests\test_aca_release.py tests\test_migrations.py`，清除子进程外部数据库、GitHub 和云变量，退出 0：**223 通过、5 跳过、57 条既有警告**。使用既有 PyYAML 重跑 Test 的静态脚本，退出 0；`git diff --cached --check` 通过。
+- 本机提交 `679d86c707da392f09343b47e476875fad36b363` 只包含工作流、恢复脚本、发布测试及 README；三个阶段文档保留本机。GitHub 已读回 `main` 受保护，仍为 `9e2376040151ee52971ce150a2aaf5f89211701b`，原分支远端仍为 `ae7a3ca`，没有此来源分支到 `main` 的开放 PR。未推送，无新受信 `B`，未修改 caller、GitHub Environment 或 Entra 联合凭据。下一步为确认本次候选推送和受保护 PR 授权，合入并核验精确 `B`，之后才能核验信任及切换入口。
+- 上述状态已同步并读回 [#1 评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7829049277)。
+
+#### 2026-12-18 11:22 +08:00：r15 第一阶段 PR 已打开
+
+- 用户明确授权推送本次 r15 提交并创建受保护 PR。仅推送已验证的 `679d86c707da392f09343b47e476875fad36b363` 至原分支，远端读回精确匹配，tracking ahead/behind 为 `0/0`；本机阶段文档未提交或上传。
+- [PR #25](https://github.com/JumpStarGroup/copilot_sandbox/pull/25) 指向受保护 `main`，创建后读回 `OPEN`、`REVIEW_REQUIRED`，当时尚无 CI 结果。第一阶段不切换 caller；待独立 PR 审核、必需 CI 和合入后读取实际 `B`，再核验新 SHA 的 OIDC 信任。未修改 Entra、未创建 Release、未部署。
+- 进展已同步并读回 [#1 评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7829071387)。随后读回 [PR CI](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50216742869)：Backend checks 和 Web build 均在运行，仍需独立 PR 审核。
+
+#### 2026-12-18 11:26 +08:00：PR #25 已合入，OIDC 对账发现旧绑定
+
+- GitHub 读回 [PR #25](https://github.com/JumpStarGroup/copilot_sandbox/pull/25) 为 `MERGED`、`APPROVED`，head 匹配提交 `679d86c`；合并 SHA `B=60b9d4b67262e9c9468af1fa5880efc8cf9a32dd` 与受保护 `main` 相同。[该 SHA 的 main push CI](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50217147515) 首次核对 Web build 成功、Backend checks 在运行。此轮 CI 尚不是 caller 切换后候选 `C` 的 CI。
+- Entra Graph 只读调用成功，不再出现旧记录中的条件访问错误。专用恢复应用 `github-aca-test-bootstrap` 中两条联合凭据仍绑定旧 SHA `b2cb0e73c30c0362acd56450114e497209f2c62f`，未发现绑定 `B` 的凭据；因此当前不能核验新 SHA 信任。GitHub `aca-test-bootstrap` 仍有独立 reviewer、防自批、禁管理员绕过和唯一 `Tag: v*` 规则；13 个预期 Secret 名称存在，包括日志工作区和 OIDC subject（未读取值）。读取时未见在途 Release 运行。
+- 正式 caller 未改。下一步由获准管理员更新并核验 `aca-test-bootstrap` 的精确 Entra 联合凭据与对应 GitHub Environment subject，按 r15 撤除旧恢复专用信任，不触碰日常身份；再经第二个受保护 PR 固定 `B`、补传工作区 Secret，核验该 PR 合入后的 `main` CI。未执行配置写入、切换、创建 Release 或迁移。
+- 已同步并读回 [#1 评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7829144000)；同步后复查 Backend checks 仍在运行。
+
+#### 2026-12-18 11:31 +08:00：恢复 OIDC 已对齐，第二阶段 PR 已打开
+
+- 用户明确授权更新并核验 `aca-test-bootstrap` 联合凭据与该 Environment 的 `ACA_RELEASE_OIDC_SUBJECT`，以及推送并创建第二个受保护 PR。写入前核对 [B 的 main push CI](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50217147515) 两项成功、无在途 Release、GitHub 使用不可变 repo subject 及原四项 claims、恢复 Environment ID 和 `Tag: v*` 规则符合预期。
+- 原位更新专用恢复应用的 `aca-test-bootstrap-complete` 凭据；Graph 读回凭据 ID、issuer、audience、原环境与事件绑定不变，受信 SHA 精确等于 `B=60b9d4b67262e9c9468af1fa5880efc8cf9a32dd`，该条不再绑定旧 SHA。另一 `aca-test` 凭据保持不变，未修改日常身份或 RBAC。将同一 subject 通过标准输入写入 GitHub 恢复 Environment，成功读回该配置项更新时间 `2026-12-18T03:32:18Z`；GitHub 不提供值读回。验证的是配置，不是托管 runner 的实际令牌交换。
+- 保留本机三份阶段文档，在原分支快进至 `B`，提交并推送 `9517949827f719d02263be3be91c8b57c3124143`。[PR #26](https://github.com/JumpStarGroup/copilot_sandbox/pull/26) 读回 `OPEN`、`REVIEW_REQUIRED`，只改唯一 caller 的固定 SHA 与工作区 Secret 映射。使用现有 PyYAML 对比 `B`、caller 和被调用 workflow，验证 `published` 触发不变、13 项 Secret 名称和逐名映射完全一致、无其他语义变化；`git diff --check` 通过。
+- 等待独立 PR 审核、必需 CI 及受保护合入，之后核验候选 `C` 的 main push 两项 CI。正式 Release 与当次独立 Environment 审批留给发布负责人及 reviewer。本轮未创建 Release、申请 runner Azure 令牌、启动应用或迁移。
+- 已同步并读回 [#1 评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7829245924)；[PR CI](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50217996130) 两项均已开始，尚无最终结果。
+
+#### 2026-12-18 11:37 +08:00：PR #26 合入，核验正式发布候选
+
+- [PR #26](https://github.com/JumpStarGroup/copilot_sandbox/pull/26) 读回 `MERGED`、`APPROVED`，head 匹配提交 `9517949`。合并 SHA `C=6a5133ff2bec83b4cb9e0f01cb9ff26851c6124d` 与受保护 `main` 相同；按 `C` 读回正式 caller 仍仅响应 `published`，固定 r15 受信 SHA `B`，已映射工作区 Secret。
+- [候选 main push CI](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50218567475) 的 `event=push`、`headBranch=main`、`headSha=C` 均匹配。定时轮询结束时 Web build 成功、Backend checks 仍在运行；等待脚本退出 3 表示仍待结果，不是 CI 失败。两项通过前不得发布。
+- 只读检查时 `v0.1.4` 未被 Tag 或 Release 占用，没有在途 Release 运行，旧运行的 `aca-bootstrap-images-1` artifact 元数据未过期且有 digest；未下载或验证 ZIP 内容。发布负责人应在候选 CI 通过后复核版本仍未占用，用精确 `C` 创建正式 Release，填写实际授权的 UTC 窗口及停机影响；独立 reviewer 随后在 `aca-test-bootstrap` 批准一次。未创建 Tag/Release、触发发布、迁移或写入 Azure。
+- 已同步并读回 [#1 评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7829357462)。
+
+#### 2026-12-18 11:48 +08:00：v0.1.4 在只读候选检查阶段失败
+
+- [候选 main push CI](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50218567475) 最终整体成功，Backend checks 与 Web build 均通过，head 匹配 `C`。用户发布正式不可变 Release `v0.1.4` 后，[运行 50219860190](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50219860190) 在 `Verify Release, Tag, main and CI` 退出 1，实际错误 `maintenance_window_required`。GitHub 读回的 `Window:` 起止各缺末尾 `Z`；解析器要求两者为严格 UTC 时间戳。
+- 恢复 job 被跳过且无执行步骤；按工作流，失败的候选 job 无 Azure 身份，**本次运行没有进入审批、Azure 写入、Job 或迁移**。保留失败 Release，不编辑旧说明触发生署，也不 Re-run。按 r15 改期规则核对当前现场与原执行历史后，发布负责人可用同一 `C`、新确认的 UTC 起止和下一未占用 Tag 启动新的正式发布。只读核对时 `v0.1.5` 尚无 Tag 或 Release。本轮未创建新 Tag/Release，未连接或写入 Azure，不宣称云端现场已复核。
+- 已同步并读回 [#1 评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7829513413)。
+
+#### 2026-12-18 11:58 +08:00：v0.1.5 失败定位：把早期历史误算为新增执行
+
+- [运行 `50220301094/1`](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50220301094) 的 Release 候选检查成功，GitHub 读回 `aca-test-bootstrap` 已批准。实际恢复 job 于 `03:55:31Z` 开始只读准备，于 `03:55:59Z` 退出 1，错误为 `bootstrap_original_execution_history_incomplete`。受信脚本已通过审批、窗口及 Azure 登录并读到目标 Job；失败不是批准评论、窗口、Release 说明或 OIDC。上传恢复 artifact 和执行阶段均 `skipped`，此运行 artifact 数为 0。
+- **根因由真实 ARM GET 和本机复现共同确认。** 以同一 API 版本 `2025-01-01` 读取目标 Job 执行列表，`value` 共 **6 条、无下一页**：原 `v0.1.3` 的成功 `preflight` 唯一且匹配原 run/attempt/commit，另外 5 条是更早的终态历史（12 月 14 日两次只读检查，12 月 1 日建库成功和两次连接前失败），并非本次新增执行。以同形无外部依赖的合成数据调用实际函数，成功复现 [`verify_original_preflight`](../../scripts/azure/aca_bootstrap.py#L482) 的 `bootstrap_original_execution_history_incomplete`；随后调用 [`assert_execution_history`](../../scripts/azure/aca_release.py#L419) 也复现 `migration_execution_history_changed`，因此只改入口判断会在首次写入前的后续门禁再失败。此前 Dev/Test 未把真实历史列表形状纳入发布验证。
+- **现场与影响**：只读 ARM 核对 web 仍停止，仍有原 `49961704500` 的 `inspect`，无新恢复或日常水位；执行列表无本次 Job。恢复的首条写入仅在跳过的执行步骤中，因此本次没有写恢复检查点、启动新 Job、运行迁移或更新 App。另在本机用 Git archive 对比两份候选的固定镜像构建范围，63 项内容、类型和权限一致；这不是 ACR 或实际恢复成功的证据。
+- **最小返工建议（待确认）**：删除“列表总数等于一或二”的现场假设，而不是删云端历史。只在一次性恢复路径对账当前 5 条已知早期终态记录的精确身份、状态和时间边界，与原成功预检及本次新执行分别核验；把同一完整历史核验用于只读准备、首次写入及后续 preflight/封门启动前检查。缺失分页、未知或新增执行、状态不符、时间不明、原回执缺失仍阻断；日常发布校验、当次预检和单次审批不变。需确认受影响的 r15 历史契约，再经 Dev 修复、真实列表形状回放和独立验证；在此之前不建议再发 Tag 或 Re-run。未修改产品代码、Azure 资源或信任，也未创建新 Release。
+- 已同步并读回 [#1 评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7829687646)。
+
+#### 2026-12-18 12:01 +08:00：历史检查简化返工输入核对
+
+- 用户要求“不要验证的这么严格了，没有必要，请尽快实现”，明确希望简化此次历史检查。本轮沿用需求 r17、已批准设计 r15、`v0.1.5` 的真实失败及上节现场对账；不把 5 条早于原预检且已结束的旧记录当成新执行，不要求删除历史。
+- **设计冲突，实施暂阻**：已批准 r15 §2 明确要求完整历史仅含原预检，封门前完整历史仅含原、新两条预检；用户已要求放宽，但尚未明确放宽后的判断规则。本次涉及迁移前安全门禁及恢复 artifact 契约，Dev 不能自行改写已批准设计或把“尽快实现”推定为对具体替代设计的批准。交 Architect 对历史契约作最小增量修订，并请人类批准具体边界；不重做无关设计。
+- **建议的最小边界，供决定而非已获批准设计**：允许原预检开始以前已结束的历史执行；仍要求唯一匹配的原预检、完整列表和终态，并在准备后到封门前拦截新增或运行中的未知执行。保留停写、当前 MySQL preflight、迁移结果和单次审批；不要把“历史已结束”解释为任何未知写入均安全。历史时间不明、发生在原预检之后或已有额外写入时如何处理，需要 Architect 根据证据明确。
+- **获准后的依赖有序实施清单**：① `aca_bootstrap.py` 修正原预检定位和恢复准备快照（AC-11a/13；用 6 条历史复现）；② 对照快照覆盖写入前与封门前调用链，保留日常发布行为及未知执行阻断（AC-03a/11a；故障注入）；③ 同步相关说明和开发测试，覆盖旧成功/失败、新增执行、运行中、缺页及结果未知；④ 执行现有发布/迁移测试并交独立 Test。无需重建镜像、改迁移 schema 或新增依赖。当前未更改产品代码、Azure、Git 或 Release。
+- 已同步并读回 [#1 评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7829738411)。
+
+#### 2026-12-18 12:10 +08:00：按用户批准简化恢复 Job 历史判定
+
+- **决定与输入**：用户明确批准“允许原预检前已结束的旧执行；拒绝原预检后新增的未知执行及仍在运行的未知执行”。沿用需求 r17、已批准设计 r15 §§0–4、v0.1.5 的真实 ARM 执行列表和上一节返工清单；此处记录用户批准的规则，不将其表述为 r15 原文。r15 §2 原有“历史仅含原/新预检”仍待 Architect 将本次批准正式纳入设计；实现虽可本机验证，但在设计记录复核前不据此宣称完整符合批准设计，也不创建新发布候选。
+- **实施清单及结果**：
+  1. `scripts/azure/aca_bootstrap.py`：从完整执行列表按原 run/attempt 的 preflight correlation 定位唯一原执行，验证其模板/回执并取 ARM `startTime` 作为历史边界；恢复准备、首次写检查点、后续 preflight 与 fence 启动前均用同一边界核验。
+  2. `scripts/azure/aca_release.py`：通用历史校验新增可选 `allow_terminal_before`；仅在恢复流程显式提供边界时，才接受边界前且状态为终态的旧记录。仍拒绝不完整/分页列表、无效或重复 ID、边界后额外执行、非终态记录、缺失/无效时间及不成功的预期执行。默认不传边界，日常发布仍严格要求准确的预期执行集合。
+  3. `tests/test_aca_release.py`：适配原预检返回的执行 ID 与时间边界；覆盖早期成功/失败历史放行，以及新增执行、运行中/时间无效历史、重复原预检和分页拒绝，并覆盖恢复调用链旧历史情形。
+  4. `README.md`：更新一次性恢复路径的历史判定说明，保留其余发布、停写、审批及迁移门禁。
+- **开发验证**：仓库根执行 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short tests\test_aca_release.py tests\test_migrations.py`，退出 0：231 passed、5 skipped、57 warnings（Alembic `path_separator` 弃用警告）；5 项需专用 MySQL 的环境测试仍跳过，未改为通过。`git diff --check` 退出 0。使用清理 Azure、ARM、Actions、GitHub、MySQL 和数据库 URL 环境变量的本地进程；未连接云端、未运行数据库迁移。日志和内容哈希见 [本轮开发证据](../evidence/aca-cloud-deployment/dev-r15-history-20261218-1210/)。
+- **内容与状态**：分支 `agents/aca-actions-existing-env`，基线 HEAD `9517949827f719d02263be3be91c8b57c3124143`，上述产品/测试/README 修改未提交；当前工作树还包含本任务此前已有的 design、Dev、Test 文档改动，均予保留。未修改 Azure/GitHub 配置，未提交、推送、创建 PR/Release、启动 Job、迁移或部署。
+- **未完成及交接**：Test 既有独立回放替身仍按字符串接收 `verify_original_preflight` 结果，需由 Test 按其职责适配 tuple 接口并针对当前内容重建独立验证；5 项真实 MySQL 测试及真实云端/发布验证仍未执行。请 Architect 记录并核验用户批准对 r15 §2 的最小设计修订；在此之前仅交付本机开发验证结果，不宣称独立测试、云端恢复或发布完成。
+- **Issue 同步**：已用 MCP 读取 #1 最新评论，当前最新为 ID `7829738411`。本次 MCP 工具集中未提供 `add_issue_comment` 或其他评论写入工具；未调用 `gh` 绕过既定路径，本轮阶段评论未同步，远程跟踪未完成。
+
+#### 2026-12-18：按授权提交并打开受保护 PR #27
+
+- 用户回复“直接执行！我已经都批准！”后，按原分支的受保护流程提交、推送修复并打开 [PR #27](https://github.com/JumpStarGroup/copilot_sandbox/pull/27)。核验 PR 的目标为 `main`，源提交为 `1634e876278f60cd8c980709c24562878241e1bf`，仍须独立审阅；首次核验时后端、Web CI 均在运行。未把此前未提交的角色文档纳入 PR。
+- 最终候选使用 ARM `endTime` 证明旧执行确在原预检开始前结束；验证时间顺序，拒绝与原预检重叠、缺结束时间或缺原预检时间的记录。重新执行上述两份 pytest 文件：234 passed、5 skipped、57 warnings；三份 Python 文件编译及 `git diff --check` 通过。[当前候选证据](../evidence/aca-cloud-deployment/dev-r15-history-20261218-1231/)。
+- 本次阶段更新已按既有备用授权通过 `gh` 追加到 [#1 评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7830257455)。未改 Issue 正文、状态或标签。
+- 合入后才可取得实际受信 SHA，并据此更新恢复 OIDC 的精确绑定，再通过第二个受保护 PR 切换正式入口。未修改入站信任或启动恢复；不得重跑 `v0.1.5`。设计归档与针对当前内容的独立复验仍未完成。
+
+#### 2026-12-18 12:45 +08:00：PR #27 合入，恢复信任更新并提交 caller PR
+
+- **合入与 CI**：[PR #27](https://github.com/JumpStarGroup/copilot_sandbox/pull/27) 已合并，merge commit 为 `f24f5041df938a295178e5de5be647b05e73e616`；该 SHA 的 `main` push CI [50226450807](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50226450807) 成功。更新前核对没有在途正式 Release。
+- **恢复 OIDC**：仅原位更新 Azure 应用 `github-aca-test-bootstrap` 的 `aca-test-bootstrap-complete` 联合凭据 subject 至上述 SHA；读回 subject 精确匹配，issuer、audience 和其他 claims 保持不变。将 `aca-test-bootstrap` Environment 的同名 Secret 和 Variable 更新为同一 subject，Variable 精确读回；Secret 值不可由 GitHub 读回，只记录 Secret 存在和更新时间。此为配置读回，不等于真实 Actions OIDC 令牌交换；日常 `aca-test` 身份和信任未改。
+- **caller PR**：仅将 `.github/workflows/aca-release.yml` 的固定 reusable workflow SHA 更新至 `f24f5041df938a295178e5de5be647b05e73e616`，提交 `7bac1dae1f18d2237ba18edee49164355821ef79` 并打开[受保护 PR #28](https://github.com/JumpStarGroup/copilot_sandbox/pull/28)。创建后状态 `OPEN`、`REVIEW_REQUIRED`；Backend checks 在运行、Web build 排队。仓库根执行 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short tests\test_aca_release.py`：222 passed、39 warnings；`git diff --check` 通过。actionlint 本机未安装，未安装新工具；当前内容及日志见[候选证据](../evidence/aca-cloud-deployment/dev-r15-caller-20261218-1241/)。
+- **边界**：PR #28 尚未获独立审核/CI，未合并；未实际触发 OIDC 令牌交换、Release、Job、迁移或部署。禁止重跑 `v0.1.5`。合入 PR #28 后还须核验新 `main` SHA 及其 CI，再由获授权发布负责人准备新的正式 Release、由独立 reviewer 审批。
+- **Issue 同步**：已用 `gh` 追加并读回 [#1 阶段评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7830528590)，记录 PR #27 合入、恢复信任读回和 PR #28 当前门禁；未修改正文、状态或标签。
+
+#### 2026-12-18 12:59 +08:00：PR #28 合入并创建 v0.1.6
+
+- [PR #28](https://github.com/JumpStarGroup/copilot_sandbox/pull/28) 已获批准并合入，merge SHA `81cee2a07c3ce3fad03a7862498e295b62c67a94`；`main` push CI [50228559701](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50228559701) 两项成功。
+- 按新 SHA 创建并读回正式 Release [v0.1.6](https://github.com/JumpStarGroup/copilot_sandbox/releases/tag/v0.1.6)，包含恢复历史规则修复，绑定 `81cee2a`；维护窗口 `2026-12-18T05:30:00Z` 至 `2026-12-18T10:30:00Z`。
+- Release run [50229028661/1](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50229028661) 的只读候选 job 通过，恢复 job 正等待 `aca-test-bootstrap` Environment 独立 reviewer。2026-12-18 13:02 +08:00 核对时窗口尚未开启；reviewer 需在 13:30 +08:00 后批准一次并填写 `approve 50229028661/1`。目前无 Azure OIDC 令牌交换、Job、数据库迁移或 App 更新。
+- 未重跑 `v0.1.5`。未改 Release 说明或维护窗口；恢复执行仍以实际独立审批为门禁。
+- **Issue 同步**：已用 `gh` 追加并读回 [#1 阶段评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7830818661)，记录 PR #28 合入、main CI、v0.1.6 创建及候选通过/等待独立审批；未改 Issue 正文、状态或标签。
+
+#### 2026-12-18 13:15 +08:00：v0.1.6 窗口失败与真实历史字段复核
+
+- [运行 50229028661/1](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50229028661) 的候选检查及独立 reviewer 审批通过；恢复准备于 `2026-12-18T05:04:09Z` 报 `maintenance_window_not_open`。本次 Release 由 Dev 创建时设置的窗口开始时间为 `05:30:00Z`；审批后实际执行早于开始时间。Dev 应承担窗口设置和沟通责任，不能归咎于审批评论。该失败发生在 `main()` 的 `plan.check_window()`，在实例化 Azure 客户端之前；恢复 artifact 上传和执行步骤均跳过，artifact 数为 0。该运行未申请 Azure OIDC token、写检查点、启动 Job、迁移或更新 App。
+- **进一步发现真实历史不满足当前代码**：使用当前操作者对目标 Job 的 ARM API `2025-01-01` 只读查询，列表共 6 条且无分页；原 preflight 唯一且成功，另 5 条均为终态。两条 `2026-12-01` 的 `Failed` 执行有 `startTime` 但无 `endTime`；逐条 GET 结果也缺 `endTime`。当前 `assert_execution_history(..., allow_terminal_before=...)` 强制旧记录具备有效 `endTime`，因此即使解决窗口问题，现有已合并版本仍会在后续历史检查拒绝这两条记录。此前用带结束时间的合成夹具未覆盖真实缺字段形状，是 Dev 的验证缺口。
+- 现场只读：四个 App 均为 `Stopped/Succeeded`，web tags 有原 `bootstrap-checkpoint`，无恢复或日常水位；查询到的 Job 执行总数仍为 6。未查询数据库、未触发 Job、未修改任何 Azure 资源。
+- **下一步**：不要 Re-run v0.1.6，也不要仅调整窗口后直接发布新版本。请确认是否允许将“早于原预检开始且目前为终态、但 Azure 未返回结束时间的旧记录”也作为历史放行；这不能证明其在原预检开始前已经结束，属于对上次批准边界的进一步放宽。也可在能取得可靠历史终止时间时保留原边界。确认后 Dev 修复并针对真实缺字段场景验证，再按受保护流程更新受信 SHA、OIDC 与 caller。后续新 Release 的维护窗口和环境审批仍需分别确认。
+- **Issue 同步**：已追加 [#1 失败及字段缺口评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7831092866)；未更改正文、状态或标签。
+
+#### 2026-12-18 13:46 +08:00：获准兼容 Azure 未返回结束时间的历史
+
+- **输入与实施清单（AC-03a/11a/13）**：用户在本对话回复“允许，请尽快处理！”，批准上一节所述例外。沿用需求 r17 与 r15 恢复流程；① 在 `aca_release.py` 的恢复专用历史分支，要求有效的开始时间严格早于原预检且状态为终态；只有 `endTime` 缺失或为 null 才跳过结束时间比较。已提供的结束时间仍必须有效且证明未重叠。无时间边界的严格路径、原/新预检校验及发布门禁不变。② 在 `test_aca_release.py` 验证缺字段和 null、无效结束时间和重叠，并以五条旧历史（两条失败缺结束时间）回放至封门启动。③ 同步使用说明并验证真实列表。
+- **验证**：仓库根执行 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short tests\test_aca_release.py tests\test_migrations.py`，退出 0：236 通过、5 项专用 MySQL 测试跳过、57 条既有警告。Azure ARM `2025-01-01` 只读 GET 的 6 条实际记录（2 条无结束时间），仅投影 ID、状态和时间，在本机调用新历史校验通过；同一列表在默认严格模式仍被拒绝。这不是实际恢复运行。`git diff --check` 通过。[证据](../evidence/aca-cloud-deployment/dev-r15-missing-end-20261218-1346/)。
+- **状态**：分支 `agents/aca-actions-existing-env`，基线 `7bac1da`，当前 `origin/main` 为 `81cee2a`；修复尚未提交。不重跑 v0.1.6；待独立复验后按授权走受保护合入、OIDC 精确绑定、caller 切换和新 `main` CI，再准备新 Release。没有写 Azure、启动 Job、迁移或创建 Release。
+- **Issue 同步**：已发布并读回 [#1 阶段评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7831599478)。
+- **13:54 授权后的提交与 PR**：仅提交通过验证的 README、发布脚本和开发侧测试，保留角色文档本机改动。提交 `92163c54d8a0f7dcdfbcdffc82aeeac6a849726a` 已推送至原分支并打开[受保护 PR #29](https://github.com/JumpStarGroup/copilot_sandbox/pull/29)；创建后核对 head 匹配、目标 `main` 受保护且需独立审核。提交前测试证据哈希匹配、两份 Python 文件编译及 `git diff --check` 通过。未合并、改 OIDC 或发布。
+- **PR 同步**：已发布并读回 [#1 PR 评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7831734049)，当时后端和 Web CI 均在运行。
+
+#### 2026-12-18 14:10 +08:00：PR #29 获准合并并通过 main CI
+
+- 用户确认批准合并后，按仓库近期的 merge commit 方式合并 [PR #29](https://github.com/JumpStarGroup/copilot_sandbox/pull/29)。GitHub 读回 PR 为 `MERGED`，合并提交 `f5b1a3429a5a9d4049471d213d351283f378a577`，`main` 精确指向该 SHA。
+- 合并后的 main push 工作流 [50237913868](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50237913868) 完成成功；`Backend checks` 与 `Web build` 均成功。
+- 本机仍在 `agents/aca-actions-existing-env`，HEAD 为 PR head `92163c54d8a0f7dcdfbcdffc82aeeac6a849726a`；本任务的设计、Dev、Test 文档改动均保留在工作树，未提交或推送。
+- **尚未完成的门禁**：合并和 CI 不等于独立 Test 对本次缺失 `endTime` 变更复验，也不代替 Architect 将用户批准的历史判定例外纳入设计记录。未更新 Entra 联合凭据、GitHub Environment、caller；未创建新 Release，未申请 OIDC token、启动 Job/App、迁移或写入数据库。需先完成相应角色复核及授权，再按既定顺序更新恢复专用信任并通过独立 caller PR。
+- **Issue 同步**：当前可用 GitHub MCP 工具没有评论写入能力；未以 `gh` 绕过项目规定的 MCP 路径。本轮合并及 CI 阶段评论待同步。
+
+#### 2026-12-18 14:19 +08:00：合并后 OIDC 现状只读核验
+
+- `az account show` 返回当前 Azure CLI 会话 `Enabled`。只读定位到唯一专用应用 `github-aca-test-bootstrap`；其 `aca-test-bootstrap-complete` 联合凭据仍绑定旧 SHA `f24f5041df938a295178e5de5be647b05e73e616`，issuer/audience 保持既有值；未改动仍绑定旧 `b2cb0e73...` 的 `aca-test-prepare`。
+- GitHub `aca-test-bootstrap` Environment 的 `ACA_RELEASE_OIDC_SUBJECT` Variable 仍绑定 `f24f5041...`；同名 Secret 只读元数据显示存在、更新时间为 `2026-12-18T04:46:34Z`，未读取 Secret 值。近 10 条 Actions 运行中无进行中的发布；失败的 `v0.1.6` 保留，未创建新 Release。
+- 读回结果及命令摘要保存在[核验证据](../evidence/aca-cloud-deployment/dev-r15-postmerge-trust-20261218-1419/validation.txt)。此次仅只读核验，未改 Azure/GitHub 配置或申请 OIDC token。
+- **停止于变更前门禁**：新 `main` SHA `f5b1a3429a5a9d4049471d213d351283f378a577` 的合并 CI 已通过，但当前获批设计 r15 仍规定严格完整历史检查，尚未记录用户批准的缺少 `endTime` 例外；当前 Test 报告也早于该代码修复，未独立复验。按设计和角色边界，在 Architect 完成设计修订、Test 独立验证前，不更新恢复信任、不切 caller、不创建 Release 或部署。
+- **Issue 同步**：MCP 目前无评论写入工具；未用 `gh` 绕过既定路径，本次只读核验评论待同步。
+
+#### 2026-12-18：r15.1 独立验证后准备恢复专用信任与 caller
+
+- 用户要求尽快发布；输入为[设计 r15.1](../design/design-aca-cloud-deployment.md#r15-1-recovery-job-history)已补记的用户批准例外，以及[Test 独立复验](../testing/test-aca-cloud-deployment.md#r151-恢复-job-历史独立复验2026-12-18)：本地发布/迁移门禁 236 通过、5 项专用 MySQL 跳过，独立回放 34 通过。`main` 受信 SHA `B=f5b1a3429a5a9d4049471d213d351283f378a577`，其合并后 Backend/Web CI 均成功；不将上述结果当作真实云端发布或业务接受。
+- **配置写入前核对**：Azure 订阅 Enabled；恢复专用应用的 `aca-test-bootstrap-complete` 凭据和 GitHub 恢复 Environment Variable 均仍固定旧 `f24f5041...`，同名 Secret 存在。仓库 OIDC 模板仍包含不可变 repo、context、event_name、job_workflow_ref；恢复 Environment 仍具名审核、防自批、防管理员绕过和分支策略。最近 30 条运行无在途 Release，`v0.1.6` 仍为失败的正式 Release。
+- **精确更新及读回**：仅原位更新恢复凭据 subject 至 `B`，凭据 ID、issuer、唯一 audience 保持不变；更新 `aca-test-bootstrap` 同名 Environment Variable，读回全文与 Entra 完全一致；通过不带换行的标准输入更新同名 Secret，GitHub 只能读回其存在和 `2026-12-18T06:43:52Z` 的更新时间，**不能读取 Secret 值或据此宣称实际 OIDC 交换成功**。未碰日常 `aca-test` 身份、审批规则、RBAC 或其他 Secrets。
+- **caller 实施与验证**：只将 `.github/workflows/aca-release.yml` 的唯一受信引用从 `f24f5041...` 改为 `B`；`published` 触发、权限及工作区等逐名 Secret 映射不变。本机清除数据库、Azure/GitHub 发布变量运行 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short tests\test_aca_release.py`，退出 0：**224 passed、39 条既有 Alembic 警告**。`git diff --check` 和暂存文件检查通过；[本轮配置与验证记录](../evidence/aca-cloud-deployment/dev-r15-caller-20261218/validation.txt)。
+- 只暂存该 caller 文件，提交 `5bea0a1d718d7a2e722d12597fd3555dadc2b45a` 并非强制推送到同一任务分支；[PR #30](https://github.com/JumpStarGroup/copilot_sandbox/pull/30) 目标为受保护 `main`，只有 caller 文件的 1 行替换。首次读回 PR 为 `OPEN`、可合并，Web build 成功、Backend checks 仍在运行（[运行 50242480250](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50242480250)）。未获独立审核或合入；不能把本分支提交当作正式发布候选 `C`。
+- 应用户发布准备请求建立[暂定 v0.1.7 清单](../releases/release-v0.1.7.md)；查询时 Tag 未占用。新维护窗口、现场对账、独立 reviewer 审批、Test 发布双证据审核与业务接受仍待确认。**未创建新 Release，未申请 OIDC 令牌、启动 Job/App、迁移或部署；不得重跑 v0.1.6。** Issue #1 本轮评论仍因 MCP 无评论写入工具而待同步。
+- **14:48 读回**：[PR #30 CI](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50242480250) 两项均成功且与 head `5bea0a1` 匹配；PR 仍 `OPEN`，尚无独立审核。需 reviewer 批准并通过受保护路径合并；只有合入后的 `main` push CI 成功才可取得 `C` 并创建新正式 Release。
+- **14:52 后复核**：用户确认北京时间 14:15–19:15；GitHub 随后读回 [PR #30](https://github.com/JumpStarGroup/copilot_sandbox/pull/30) 已合并，`main` 为 `C=213b5986b6fa598911130dfea4b29b642e903db8`，[main CI](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50243606177) 两项通过。`v0.1.6` 的恢复执行步骤跳过，四 App 仍停止，迁移 Job CLI 仍列出原六条终态；实际读回及待确认的现场隔离、业务接受、发布审核与当次审批见 [v0.1.7 清单](../releases/release-v0.1.7.md)。未创建 Tag 或 Release，未写入 Azure 或数据库；Issue #1 无 MCP 评论写入能力，未同步。
+- **14:57 后发起 Release**：用户明确授权后创建 [v0.1.7](https://github.com/JumpStarGroup/copilot_sandbox/releases/tag/v0.1.7)，读回正式、不可变，Tag 精确指向 `C`，说明包含已确认的 UTC 窗口。新 [Actions 50244236678/1](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50244236678) 只读候选检查已成功，恢复 job 等待 `aca-test-bootstrap`。本轮没有代批或写入 Azure/数据库。审批前仍须按[发布清单](../releases/release-v0.1.7.md)确认现场与审核；Issue #1 评论仍未同步。
+
+#### 2026-12-18 15:30 后：v0.1.7 恢复失败，对账与返工
+
+- **输入与现场**：用户报告 [Actions 50244236678/1](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50244236678) 失败。沿用需求 r17、已批准 r15/r15.1 和本机独立测试报告。恢复准备与 artifact 上传成功，执行阶段报告 `recovery_complete/TypeError`，没有堆栈。只读 ARM 结果显示恢复检查点 `update-api`，原 `inspect` 保留；四 App 均 `Stopped`，API 已有 `r50244236678-a1` 新 revision 和新 backend digest，worker/web 仍为旧 revision；不得以运行失败推定无副作用。
+- 三个本次迁移 Job 的 ARM 执行模板与状态分别为 `preflight`、`bootstrap`、`upgrade`，均 `Succeeded`。代码只有在校验前一阶段回执后才推进到下一检查点，`update-api` 表明执行曾通过升级回执校验；但当前数据库 schema、门闩和其他写入者未直接复核，不能把状态或回执等同于当前数据库现场。不要 Re-run、新发恢复 Release、清除检查点或启动旧版本。
+- **定位与实施清单（AC-03a/11a/13）**：① 只读 API 真实响应的 ingress `additionalPortMappings` 是 `null`，以该响应调用真实 `Azure.app("api")` 复现 `TypeError: 'NoneType' object is not iterable`；该错误与 Actions 的阶段/类型及 `update-api` 现场一致，日志未暴露堆栈，尚不能仅据此排除其他异常。② 在现有 `Azure.app` 接受 `null` 表示无附加端口，但继续拒绝外网映射或非列表/畸形数据，维护 API/web 两条路径及正常缺省语义；补充定向正反例。③ 执行开发回归与只读真实响应回放；保存证据并交独立 Test。④ 已进入迁移后的部分更新状态不符合 r15 的无副作用改期条件，须由 Architect 设计带检查点和实际库对账的一次性安全续接，并取得人类批准；本轮不据修复代码或 CI 推定可以继续部署。
+- Issue #1 跟踪获准，但当前可用 MCP 缺评论写工具，阶段同步待完成；未改 Issue 正文、未重复发 Release、未进行云端写入。
+- **本地修复与验证**：`scripts/azure/aca_release.py` 的 API/web ingress 校验将 Azure 返回的 `additionalPortMappings: null` 视为无附加端口；列表仍须每项为明确 `external=false` 的对象，外网端口、对象、布尔值或列表内畸形项明确拒绝。`tests/test_aca_release.py` 新增 API/web 共 16 个正反例；`README.md` 同步 Azure 响应约定。真实 API 只读响应在修复前复现 `TypeError`、修复后通过该校验；Actions 原日志无堆栈，不能宣称已独立证明线上异常的调用行。
+- 在 Windows Python 3.12.10、仓库根执行 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short -rs tests\test_aca_release.py tests\test_migrations.py`，移除外部 DB、Azure 和 GitHub 发布环境变量，退出 0：**252 passed、5 skipped、57 warnings**；5 项专用 MySQL 未运行，57 条为既有 Alembic 警告。语法编译和 `git diff --check` 均通过；[最终测试日志](../evidence/aca-cloud-deployment/dev-v017-null-ports-20261218/pytest-final.txt)、[内容指纹](../evidence/aca-cloud-deployment/dev-v017-null-ports-20261218/candidate.txt)、[只读现场摘要](../evidence/aca-cloud-deployment/dev-v017-null-ports-20261218/reconciliation.txt)已保存。变更尚未提交或推送；保留三份既有角色文档及发布清单。
+- **下一步**：请 `SDLCRole_Test` 独立验证当前内容；请 `SDLCRole_Architect` 针对已经执行 upgrade、检查点为 `update-api` 的现场设计受控续接及对账，再由人类批准。不得以局部修复、本地测试、Job 终态或已有审批直接重试／启动，亦不能将其当作发布成功。未执行新云端写入、数据库读取或迁移。
+
+#### 2026-12-18 15:52 +08:00：按获批 r16 实施一次性现场续接
+
+- **输入核对**：任务 `aca-cloud-deployment` / #1，分支 `agents/aca-actions-existing-env`，HEAD `5bea0a1d718d7a2e722d12597fd3555dadc2b45a`。需求 [r17](../requirements/req-aca-cloud-deployment.md) AC-03a/07a/08a/09/10a/10b/11a/12/13；[r16](../design/design-aca-cloud-deployment.md#r16-v017-continuation) 已由用户于 2026-12-18 15:50:52 +08:00 批准，范围仅为 v0.1.7 `update-api` 现场的一次性续接。保留工作树已有未提交文件；null 端口修复及其开发测试是前序 Dev 工作，不以其旧验证代替本轮验证。用户未授权提交、推送、PR、GitHub/Azure 配置变更、Release、Environment 审批、数据库访问或现场执行。
+- **依赖有序实施清单（计划）**：
+  1. `scripts/azure/aca_bootstrap.py`、`tests/test_aca_release.py`：新增独立续接标记/协议，只接收精确绑定的旧检查点、v0.1.7 run/attempt、恢复 artifact 和三条迁移执行；验证原始预检/镜像证据、当前 API 已配置 revision，先使用旧 owner 作一次只读 inspect，再从 API start 按 worker→keepalive→web 恢复并最后 reopen。所有未知状态及重复运行失败关闭；不调用 upgrade。AC-03a/10a/10b/11a/13；通过故障注入断言不发生前置写入或跨阶段重放。
+  2. `backend/cloud_release.py`：检查是否需要改动续接命令。现有 `inspect`/`reopen` 已按 correlation 中 run 与 SHA 验证 gate owner；续接脚本固定使用旧 owner/correlation，不扩展后端命令或日常语义，故本轮不改 backend。
+  3. `.github/workflows/aca-bootstrap-trusted.yml`、`scripts/azure/aca_bootstrap.py`：提供只接受正式递增 Release 和唯一 continuation 标记的一次性受信入口；保留当前 caller 固定 SHA，直至受保护信任更新另获授权。AC-07a/08a/09/11a/13；静态校验候选阶段无 Azure/OIDC 写权限、审批前无 Azure 身份、Environment 串行与 artifact 绑定。
+  4. `README.md`、本记录：说明本机实现边界、开发验证、未验证环境条件及 Test 专项；不把实现写成发布/恢复已完成。运行发布/迁移门禁、静态工作流/语法检查及 `git diff --check`，保存本轮证据后交 SDLCRole_Test。
+- **现场约束**：真实 schema、gate owner、idle/in-flight、外部写入者隔离与 Azure revision 仍未知。代码实现和本机合成测试不能替代 DBA/环境负责人核验；未运行新的恢复 Release、Job、迁移或 App 操作。
+- **实现与逐文件变更**：
+  - `scripts/azure/aca_bootstrap.py`：新增独立 continuation 检查点和单向状态转换；固定校验旧 v0.1.7 Release/tag/run、恢复 artifact、三条成功 Job 的模板/命令/回执、原恢复检查点及旧 API revision/template 投影。新入口先使用旧 owner 执行一次 `inspect`，写独立 artifact/checkpoint 后启动原 API revision，再按 worker → keepalive → web 更新，最终以旧 owner `reopen`；成功核验后才写 continuation `verified` 和新日常水位。旧检查点值保留；未知/重复状态失败关闭，不调用 `upgrade`。
+  - `.github/workflows/aca-bootstrap-trusted.yml`：增加仅匹配正式 Release continuation mode 的受保护串行 Job，分成 inspect/artifact 与 complete 两步，传递并复核 inspect execution ID；原 recovery 路径和当前 caller pin 保持不变。
+  - `scripts/azure/aca_release.py`：`ready()` 增加可选精确 revision 条件，以确认 API 使用已存在的指定 revision；其他调用保持原行为。`backend/cloud_release.py` 和迁移文件无需改动，旧 correlation 已实施 owner 校验。
+  - `tests/test_aca_release.py`：增加 Release marker/attestation、检查点格式和不可重放写入、旧三条 Job 精确回执、API revision 保留、恢复顺序、未知状态停止及“不再 upgrade”场景；没有移除或放宽既有断言。
+  - `README.md`：增加现场限制、非敏感 DBA/旁路隔离证据要求、一次性 Release 标记、恢复步骤及未激活/非部署授权说明。
+- **开发验证**：仓库根执行 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short -rs tests\test_aca_release.py tests\test_migrations.py`，退出码 0，**273 passed、5 skipped、57 warnings**，15.65 秒。5 项均要求专用空 MySQL 数据库，按本任务边界未连接数据库；57 条为既有 Alembic `path_separator` 弃用警告。日志：[聚焦测试](../evidence/aca-cloud-deployment/dev-r16-continuation-20261218/pytest-focused.txt)。
+- `scripts/azure/aca_bootstrap.py`、`scripts/azure/aca_release.py`、`tests/test_aca_release.py` Python 内存编译通过；`.github/workflows/aca-bootstrap-trusted.yml` 以 PyYAML 解析通过，确认根结构和 3 个 jobs；`git diff --check` 通过。PyYAML 仅安装在本机 `.venv` 用于补足缺失的 YAML 解析器，未修改依赖清单。首次解析因缺少 PyYAML 失败的记录保留在[初次静态检查](../evidence/aca-cloud-deployment/dev-r16-continuation-20261218/static-checks.txt)，替代解析通过的结果见[最终静态检查](../evidence/aca-cloud-deployment/dev-r16-continuation-20261218/static-checks-final.txt)；[差异检查](../evidence/aca-cloud-deployment/dev-r16-continuation-20261218/diff-check.txt)。
+- **限制与交接**：这些是 Dev 本地合成/静态验证，不是独立 Test、真实数据库或 Azure 验证。DBA 对实际 schema/gate/idle 与旁路写入者隔离的证据仍须由具权限人员核验并由 Environment reviewer 独立审阅；代码只拒绝缺失/占位 Release 说明，不会把文字本身当成 DB 查询结果。现有 caller 仍固定旧受信 SHA，新受信 SHA 与 caller 切换需要另行授权；本机实现未激活。真实 Release、审批、Azure Job/App、数据库访问、提交和推送均未执行。请 `SDLCRole_Test` 独立验证当前内容后再交环境授权决策。
+- **Issue 阶段同步**：按授权在 #1 发布实现与实际验证摘要，已读回确认评论 [7834487801](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7834487801)。评论未修改 Issue 正文、状态或标签。
+
+#### 2026-12-18：QA-R16-01 返工输入与实施清单
+
+- 用户要求立即修复[独立 Test 阻塞问题](../testing/test-aca-cloud-deployment.md)，沿用已确认需求 r17、已批准设计 r16 和当前分支，不改既有批准或操作实际环境。
+- 先在续接专用历史检查中核验每条执行的完整参数：已有固定 inspect/reopen correlation 只能是本次明确绑定的 execution；缺少模板、参数或无法确认时停止。该检查应覆盖 inspect 发起前、后续状态边界及 reopen 前，不改变其他恢复路径既有历史兼容规则。AC-11a/13。
+- 然后增加合成测试，验证两种固定 correlation 的旧执行、缺失证据及正常/已绑定执行；重跑发布和迁移门禁、静态检查，保留失败证据，再交 Test 独立复测。真实 DBA/隔离、受保护合入与环境发布审批仍须分别完成。
+- **修复**：续接专用 `assert_continuation_history()` 对完整执行清单逐条按 ID 读取模板，检查所有容器命令/参数中的固定 inspect 和 reopen correlation；除本轮明确绑定的 execution 外一律拒绝，缺少模板、命令、参数、无法完整枚举或身份不符也拒绝。首次 inspect 前、首次续接检查点写入前及各阶段边界重查；reopen 启动还将精确执行集合交给原 Job 启动检查。普通 r15.1 历史判断及日常路径不变。读取与 Job 启动并非原子锁，仍需持续隔离旁路操作者。
+- **测试变更**：为旧 inspect/reopen、参数中嵌入 correlation、已绑定 execution、重复 execution、缺模板/参数、空命令、分页不完整增加开发测试；合成 `continuation_prepare()` 验证旧 correlation 导致零 Job，另一场景验证 inspect 后发现重复时零检查点。没有删除或弱化原有断言。新增直接相关说明至 README；不修改独立 Test 报告或旧失败证据。
+- **开发验证**：Windows 仓库根 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short -rs tests\test_aca_release.py tests\test_migrations.py`，退出 0，**287 passed、5 skipped、57 warnings**，13.95 秒，[日志](../evidence/aca-cloud-deployment/dev-r16-qa01-20261218-1635/pytest-final.txt)。5 项专用 MySQL 未运行，不计通过；57 条为既有 Alembic 弃用警告。Python 内存编译及 workflow YAML 解析退出 0，见[静态结果](../evidence/aca-cloud-deployment/dev-r16-qa01-20261218-1635/static-final.txt)。中间版本 [284 passed](../evidence/aca-cloud-deployment/dev-r16-qa01-20261218-1635/pytest-focused.txt) 不能代替最终版本验证。
+- **未决与交接**：该修复仍须 `SDLCRole_Test` 独立复测；实际历史记录能否提供完整模板/命令/参数尚未验证，缺失时会阻塞而非猜测。未访问 Azure、MySQL 或执行 Job/App、Release；DBA/外部写入隔离和当次环境审批仍是执行前提。当前 caller 仍固定旧 SHA；提交、推送、PR 和信任/入口切换须另行授权。
+- **Issue 同步未完成**：已读取 #1 最新 Dev 评论；当前 GitHub MCP 搜索 `add_issue_comment` 返回 0 个工具，按项目工作流未擅自改用备用写入路径。修复与测试结果先保存在本机，不称远程已同步。
