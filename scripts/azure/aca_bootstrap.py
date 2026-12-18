@@ -483,10 +483,25 @@ def verify_original_preflight(az, original_run, document):
     az.job_template()
     executions = az.arm(az.job + "/executions")
     items = executions.get("value")
-    if (executions.get("nextLink") or not isinstance(items, list) or len(items) != 1):
+    if executions.get("nextLink") or not isinstance(items, list):
         raise ReleaseError("bootstrap_original_execution_history_incomplete")
-    execution = items[0]
-    execution_id = execution.get("id", "")
+    correlation = f"{ORIGINAL_RUN}-{ORIGINAL_ATTEMPT}-preflight"
+    matches = [
+        item for item in items
+        if isinstance(item, dict)
+        and isinstance(item.get("properties"), dict)
+        and isinstance(item["properties"].get("template"), dict)
+        and isinstance(item["properties"]["template"].get("containers"), list)
+        and any(isinstance(container, dict) and isinstance(container.get("args"), list)
+                and len(container["args"]) > 1 and container["args"][1] == correlation
+                for container in item["properties"]["template"]["containers"])
+    ]
+    if len(matches) != 1:
+        raise ReleaseError("bootstrap_original_execution_history_incomplete")
+    execution = matches[0]
+    execution_id = execution.get("id")
+    if not isinstance(execution_id, str):
+        raise ReleaseError("bootstrap_original_preflight_not_successful")
     name = execution_id.rsplit("/", 1)[-1]
     if (not re.fullmatch(r"[a-z0-9-]{1,95}", name)
             or execution_id.lower() != f"{az.job}/executions/{name}".lower()
@@ -494,9 +509,10 @@ def verify_original_preflight(az, original_run, document):
         raise ReleaseError("bootstrap_original_preflight_not_successful")
     props = execution["properties"]
     container = release.single(props["template"])
-    correlation = f"{ORIGINAL_RUN}-{ORIGINAL_ATTEMPT}-preflight"
+    started_at = props.get("startTime")
     expected_image = release.image_ref(az.registry_host, "api", document["digests"]["backend"])
-    if (container.get("name") != "migration" or container.get("image") != expected_image
+    if (not isinstance(started_at, str) or container.get("name") != "migration"
+            or container.get("image") != expected_image
             or container.get("command") != ["python", "-m", "backend.cloud_release"]
             or container.get("args") != ["preflight", correlation, ORIGINAL_SHA]
             or container.get("env") != [
@@ -505,6 +521,7 @@ def verify_original_preflight(az, original_run, document):
                 {"name": "MYSQL_HOST", "value": az.target["mysql_host"]},
             ]):
         raise ReleaseError("bootstrap_original_preflight_execution_mismatch")
+    az.assert_execution_history((execution_id,), allow_terminal_before=started_at)
 
     def instant(value, delta):
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc) + delta
@@ -516,7 +533,7 @@ def verify_original_preflight(az, original_run, document):
     if result != {"action": "preflight", "correlation": correlation, "source": SOURCE,
                   "target": TARGET, "result": "legacy_snapshot_unfenced"}:
         raise ReleaseError("bootstrap_original_preflight_evidence_mismatch")
-    return execution_id
+    return execution_id, started_at
 
 
 def recovery_prepare(az, selected, plan, run, attempt, candidate_dir, original_dir):
@@ -651,7 +668,7 @@ def recovery_complete(az, selected, plan, run, attempt, candidate_dir, original_
             raise ReleaseError("bootstrap_application_not_stopped")
     backend = release.image_ref(az.registry_host, "api", old_document["digests"]["backend"])
     az.assert_shell(backend, require_secret=True, expected_run=ORIGINAL_RUN)
-    original_execution = verify_original_preflight(az, original_run, old_document)
+    original_execution, history_cutoff = verify_original_preflight(az, original_run, old_document)
 
     original_context = release.archive_manifest(original_dir, ORIGINAL_SHA)
     candidate_context = release.archive_manifest(candidate_dir, selected.sha)
@@ -666,7 +683,8 @@ def recovery_complete(az, selected, plan, run, attempt, candidate_dir, original_
 
     if not all(az.stopped_legacy(name) for name in (*OLD_APPS, "keepalive")):
         raise ReleaseError("legacy_processes_restarted")
-    az.assert_execution_history((original_execution,))
+    az.assert_execution_history(
+        (original_execution,), allow_terminal_before=history_cutoff)
     check_recovery_authorization(selected, plan, COMPLETE_BUDGET_SECONDS)
     checkpoint = release.Checkpoint(
         "inspect", selected, run, attempt, attempt, manifest_digest=artifact_digest)
@@ -683,7 +701,8 @@ def recovery_complete(az, selected, plan, run, attempt, candidate_dir, original_
         check_recovery_authorization(selected, plan, 720)
         correlation = f"{run}-{attempt}-{action}"
         execution_id, result = az.migration_execution(
-            backend, action, correlation, selected.sha, source, expected_executions=expected_executions)
+            backend, action, correlation, selected.sha, source, expected_executions=expected_executions,
+            allow_terminal_before=history_cutoff if expected_executions is not None else None)
         expected = {"action": action, "correlation": correlation, "source": SOURCE,
                     "target": TARGET, "result": expected_result}
         if action != "preflight":
@@ -697,7 +716,7 @@ def recovery_complete(az, selected, plan, run, attempt, candidate_dir, original_
     if not all(az.stopped_legacy(name) for name in (*OLD_APPS, "keepalive")):
         raise ReleaseError("legacy_processes_restarted")
     preflights = (original_execution, new_execution)
-    az.assert_execution_history(preflights)
+    az.assert_execution_history(preflights, allow_terminal_before=history_cutoff)
     job("fence", "bootstrap", "bootstrap_fenced", expected_executions=preflights)
     job("upgrade", "upgrade", "migrated", SOURCE)
 

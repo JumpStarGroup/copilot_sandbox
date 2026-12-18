@@ -470,7 +470,10 @@ def test_original_release_evidence_is_pinned_to_the_single_failed_attempt(
             bootstrap.original_release_evidence(None, checkpoint)
 
 
-@pytest.mark.parametrize("changed", ("valid", "args", "environment"))
+@pytest.mark.parametrize("changed", (
+    "valid", "old_history", "before_preflight", "args", "environment", "new_extra", "old_running",
+    "missing_start", "missing_end", "overlap", "missing_original_start", "next_page", "duplicate_original",
+))
 def test_original_preflight_requires_exact_execution_and_historical_receipt(
         bootstrap_module, monkeypatch, changed):
     bootstrap = bootstrap_module
@@ -495,10 +498,45 @@ def test_original_preflight_requires_exact_execution_and_historical_receipt(
         container["args"][0] = "upgrade"
     elif changed == "environment":
         container["env"][-1]["value"] = "other.mysql.database.azure.com"
-    az.arm = lambda path: {"value": [{
+    original_execution = {
         "id": az.job + "/executions/execution-1",
-        "properties": {"status": "Succeeded", "template": {"containers": [container]}},
-    }]}
+        "properties": {"status": "Succeeded", "startTime": "2026-12-17T10:01:00Z",
+                       "template": {"containers": [container]}},
+    }
+    history = [original_execution]
+    if changed == "old_history":
+        history.extend({
+            "id": f"{az.job}/executions/legacy-{index}",
+            "properties": {"status": status, "startTime": f"2026-12-0{index + 1}T00:00:00Z",
+                           "endTime": f"2026-12-0{index + 1}T00:01:00Z"},
+        } for index, status in enumerate(("Succeeded", "Succeeded", "Failed", "Failed", "Succeeded")))
+    elif changed in {"before_preflight", "overlap", "missing_end"}:
+        props = {"status": "Succeeded", "startTime": "2026-12-17T10:00:30Z"}
+        if changed != "missing_end":
+            props["endTime"] = "2026-12-17T10:01:01Z" if changed == "overlap" else "2026-12-17T10:00:59Z"
+        history.append({"id": az.job + "/executions/before-original-preflight", "properties": props})
+    elif changed == "new_extra":
+        history.append({
+            "id": az.job + "/executions/new-unexpected",
+            "properties": {"status": "Succeeded", "startTime": "2026-12-17T10:20:00Z"},
+        })
+    elif changed == "old_running":
+        history.append({
+            "id": az.job + "/executions/old-running",
+            "properties": {"status": "Running", "startTime": "2026-12-01T00:00:00Z"},
+        })
+    elif changed == "missing_start":
+        history.append({"id": az.job + "/executions/old-unknown-time",
+                        "properties": {"status": "Failed"}})
+    elif changed == "missing_original_start":
+        del original_execution["properties"]["startTime"]
+    elif changed == "duplicate_original":
+        history.append(original_execution.copy())
+
+    def arm(path):
+        return {"value": history} | ({"nextLink": "next-page"} if changed == "next_page" else {})
+
+    az.arm = arm
     results = []
     az.job_result = lambda *args, **kwargs: results.append((args, kwargs)) or {
         "action": "preflight", "correlation": correlation, "source": bootstrap.SOURCE,
@@ -506,8 +544,9 @@ def test_original_preflight_requires_exact_execution_and_historical_receipt(
     }
     run = {"created_at": "2026-12-17T10:00:00Z", "updated_at": "2026-12-17T10:10:00Z"}
     document = {"digests": {"backend": "sha256:" + "a" * 64}}
-    if changed == "valid":
-        assert bootstrap.verify_original_preflight(az, run, document) == az.job + "/executions/execution-1"
+    if changed in {"valid", "old_history", "before_preflight"}:
+        assert bootstrap.verify_original_preflight(az, run, document) == (
+            az.job + "/executions/execution-1", "2026-12-17T10:01:00Z")
         assert results[0][1]["interval"] == ("2026-12-17T09:50:00Z", "2026-12-17T10:20:00Z")
     else:
         with pytest.raises(gate.ReleaseError):
@@ -516,7 +555,7 @@ def test_original_preflight_requires_exact_execution_and_historical_receipt(
 
 
 @pytest.mark.parametrize("history", ("exact", "extra_succeeded", "extra_failed", "wrong_id", "missing",
-                                     "duplicate", "next_page", "early_extra", "late_extra",
+                                     "duplicate", "next_page", "early_extra", "late_extra", "old_history",
                                      "preflight_unknown", "wrong_receipt", "app_restarted",
                                      "budget_before_inspect", "notes_before_inspect",
                                      "window_after_preflight", "notes_after_preflight"))
@@ -537,10 +576,18 @@ def test_recovery_only_fences_with_two_verified_preflight_execution_ids(bootstra
     az.target = {"mysql_host": "example.mysql.database.azure.com"}
     az.job = "/jobs/migration"
     az.registry_host = "example.azurecr.io"
+    original_run = {"created_at": "2026-12-17T10:00:00Z"}
     original_id = az.job + "/executions/original-preflight"
     fresh_id = az.job + "/executions/fresh-preflight"
     extra_id = az.job + "/executions/other-run"
-    executions = [{"id": original_id, "properties": {"status": "Succeeded"}}]
+    executions = [{"id": original_id, "properties": {
+        "status": "Succeeded", "startTime": "2026-12-17T10:01:00Z"}}]
+    if history == "old_history":
+        executions.extend({
+            "id": f"{az.job}/executions/legacy-{index}",
+            "properties": {"status": status, "startTime": f"2026-12-0{index + 1}T00:00:00Z",
+                           "endTime": f"2026-12-0{index + 1}T00:01:00Z"},
+        } for index, status in enumerate(("Succeeded", "Succeeded", "Failed", "Failed", "Succeeded")))
     checkpoints, actions = [], []
     paginated = False
 
@@ -551,7 +598,8 @@ def test_recovery_only_fences_with_two_verified_preflight_execution_ids(bootstra
         assert old == original
         checkpoints.append(current.stage)
         if (history, current.stage) in {("early_extra", "preflight"), ("late_extra", "fence")}:
-            executions.append({"id": extra_id, "properties": {"status": "Succeeded"}})
+            executions.append({"id": extra_id, "properties": {
+                "status": "Succeeded", "startTime": "2026-12-17T10:30:00Z"}})
         return current
 
     def arm(path, *, method="GET", payload=None):
@@ -566,14 +614,16 @@ def test_recovery_only_fences_with_two_verified_preflight_execution_ids(bootstra
         if action == "bootstrap":
             raise FenceReached
         assert action == "preflight"
-        executions.insert(0, {"id": fresh_id, "properties": {"status": "Succeeded", "template": payload}})
+        executions.insert(0, {"id": fresh_id, "properties": {
+            "status": "Succeeded", "startTime": "2026-12-17T10:10:00Z", "template": payload}})
         return {"id": fresh_id, "name": "fresh-preflight"}
 
     def job_result(name, correlation, action):
         nonlocal paginated
         assert (name, correlation, action) == ("fresh-preflight", "42-1-preflight", "preflight")
         if history in {"extra_succeeded", "extra_failed"}:
-            executions.append({"id": extra_id, "properties": {"status": history.split("_")[1].title()}})
+            executions.append({"id": extra_id, "properties": {
+                "status": history.split("_")[1].title(), "startTime": "2026-12-17T10:20:00Z"}})
         elif history == "wrong_id":
             executions[0] = {"id": extra_id, "properties": {"status": "Succeeded"}}
         elif history == "missing":
@@ -594,11 +644,11 @@ def test_recovery_only_fences_with_two_verified_preflight_execution_ids(bootstra
     az.assert_shell = lambda *args, **kwargs: None
     az.job_template = lambda: {"resources": {"cpu": 0.25, "memory": "0.5Gi"}}
     for module, name, value in (
-        (bootstrap, "original_release_evidence", ({}, None)),
+        (bootstrap, "original_release_evidence", (original_run, None)),
         (bootstrap, "original_artifact", ({"id": 5}, old_document)),
         (bootstrap, "read_recovery_manifest", recovery_document),
         (bootstrap, "check_original_apps", None),
-        (bootstrap, "verify_original_preflight", original_id),
+        (bootstrap, "verify_original_preflight", (original_id, "2026-12-17T10:01:00Z")),
         (gate, "archive_manifest", {}),
         (gate, "registry", ("example", az.registry_host)),
         (gate, "images", digests),
@@ -616,7 +666,7 @@ def test_recovery_only_fences_with_two_verified_preflight_execution_ids(bootstra
 
     monkeypatch.setattr(bootstrap, "check_recovery_authorization", authorize)
 
-    if history == "exact":
+    if history in {"exact", "old_history"}:
         with pytest.raises(FenceReached):
             bootstrap.recovery_complete(az, selected, plan, "42", "1", "", "")
         assert checkpoints == ["inspect", "preflight", "fence"]
