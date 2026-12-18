@@ -504,13 +504,13 @@ def test_continuation_checkpoint_preserves_original_tags_and_rejects_replay(
         assert len(writes) == 1
 
 
-@pytest.mark.parametrize("scenario", ("valid", "wrong_args", "wrong_receipt"))
+@pytest.mark.parametrize("scenario", ("valid", "short_execution_name", "wrong_args", "wrong_receipt"))
 def test_failed_recovery_job_verification_binds_all_three_fixed_executions(
         bootstrap_module, scenario):
     bootstrap = bootstrap_module
     aca = bootstrap.release
     az = bootstrap.BootstrapAzure.__new__(bootstrap.BootstrapAzure)
-    az.job = "/jobs/migration"
+    az.job = "/jobs/job-sandbox-first-migration"
     az.registry_host = "test.azurecr.io"
     az.target = {"mysql_host": "example.mysql.database.azure.com"}
     backend_digest = "sha256:" + "c" * 64
@@ -522,10 +522,24 @@ def test_failed_recovery_job_verification_binds_all_three_fixed_executions(
         "bootstrap": ("bootstrap_fenced", ""),
         "upgrade": ("migrated", bootstrap.SOURCE),
     }
+    execution_names = {
+        "preflight": "job-sandbox-first-migration-si4fhsr",
+        "bootstrap": "job-sandbox-first-migration-lqbrerq",
+        "upgrade": "job-sandbox-first-migration-6mlivhs",
+    }
+    original_id = f"{az.job}/executions/job-sandbox-first-migration-original"
+    expected_ids = tuple(f"{az.job}/executions/{name}" for name in execution_names.values())
 
     def arm(path):
+        if path == f"{az.job}/executions":
+            listed = expected_ids if scenario != "short_execution_name" else (
+                f"{az.job}/executions/si4fhsr", *expected_ids[1:])
+            return {"value": [
+                {"id": execution_id, "properties": {"status": "Succeeded"}}
+                for execution_id in (original_id, *listed)
+            ]}
         name = path.rsplit("/", 1)[-1]
-        action = next(key for key, value in bootstrap.FAILED_EXECUTIONS.items() if value == name)
+        action = next(key for key, value in execution_names.items() if value == name)
         result, source = expectations[action]
         args = [action, f"{bootstrap.FAILED_RUN}-1-{action}", bootstrap.FAILED_CANDIDATE_SHA]
         if source:
@@ -547,12 +561,12 @@ def test_failed_recovery_job_verification_binds_all_three_fixed_executions(
         }}
 
     az.arm = arm
-    az.assert_execution_history = lambda expected, **kwargs: None
     receipts = []
 
     def job_result(name, correlation, action, *, interval):
+        assert name == execution_names[action]
         assert interval == ("2026-12-18T06:50:00Z", "2026-12-18T07:11:00Z")
-        result, source = expectations[action]
+        result, _ = expectations[action]
         receipt = {"action": action, "correlation": correlation, "source": bootstrap.SOURCE,
                    "target": bootstrap.TARGET, "result": result}
         if action != "preflight":
@@ -565,17 +579,19 @@ def test_failed_recovery_job_verification_binds_all_three_fixed_executions(
     az.job_result = job_result
     if scenario == "valid":
         verified = bootstrap.verify_failed_recovery_executions(
-            az, "/jobs/migration/executions/original", "2026-12-18T08:00:00Z",
+            az, original_id, "2026-12-18T06:00:00Z",
             {"digests": {"backend": backend_digest}}, None)
-        assert verified == tuple(
-            f"/jobs/migration/executions/{name}" for name in bootstrap.FAILED_EXECUTIONS.values())
+        assert verified == expected_ids
         assert len(receipts) == 3
     else:
-        error = "bootstrap_continuation_execution_mismatch" if scenario == "wrong_args" else (
-            "bootstrap_continuation_execution_receipt_mismatch")
+        error = {
+            "short_execution_name": "migration_execution_history_changed",
+            "wrong_args": "bootstrap_continuation_execution_mismatch",
+            "wrong_receipt": "bootstrap_continuation_execution_receipt_mismatch",
+        }[scenario]
         with pytest.raises(aca.ReleaseError, match=error):
             bootstrap.verify_failed_recovery_executions(
-                az, "/jobs/migration/executions/original", "2026-12-18T08:00:00Z",
+                az, original_id, "2026-12-18T06:00:00Z",
                 {"digests": {"backend": backend_digest}}, None)
 
 
