@@ -305,40 +305,30 @@ schema 相同且新旧应用可短时共存时用 `Mode: rolling`，不关门、
 
 ### 当前三 App 旧环境：首次也由 Actions 发布
 
-[受信工作流](.github/workflows/aca-bootstrap-trusted.yml)已收窄为仅接受脚本中固定的 `v0.1.4` 一次性恢复候选，从 `0004_pat_credential` 升至 `0009_keepalive_rules`；不是手动运行新环境首发脚本。已发布的 `v0.1.3` 在 `inspect` 读取回执时失败，固定在旧工作流 SHA；重跑旧运行不会加载修复。r14 接管只允许准确核对该旧检查点，不重置、覆盖或重放。用户已明确允许首次直接停止旧 API/worker，即使中断正在执行的操作；停止后数据库仍有未完成/未知工作时，先对账、不迁移。日常发布仍按上文排空协议执行。
+[受信工作流](.github/workflows/aca-bootstrap-trusted.yml)仅处理 `v0.1.3` 的一次性恢复，从 `0004_pat_credential` 升至 `0009_keepalive_rules`；不是手动运行新环境首发脚本。已发布的 `v0.1.3` 在 `inspect` 读取回执时失败，固定在旧工作流 SHA；重跑旧运行不会加载修复。恢复只允许准确核对该旧检查点，不重置、覆盖或重放。用户已明确允许首次直接停止旧 API/worker，即使中断正在执行的操作；停止后数据库仍有未完成/未知工作时，先对账、不迁移。日常发布仍按上文排空协议执行。
 
-### `v0.1.3` inspect 一次性接管（r14 已批准）
+### `v0.1.3` inspect 一次性接管（r15 已批准）
 
-这是一条只适用于原 `v0.1.3`、run `49961704500`、attempt `1`、原 `inspect` 检查点的恢复路径，不是通用重跑功能。开发实现和独立验证完成前，不得启用或发布。旧 Tag、运行、artifact、原 `bootstrap-checkpoint` 保持原样；新流程使用单独的 `bootstrap-recovery-checkpoint`。
+这是一条只适用于原 `v0.1.3`、run `49961704500`、attempt `1`、原 `inspect` 检查点的恢复路径，不是通用重跑功能。开发实现和独立验证完成前，不得启用或发布。旧 Tag、运行、artifact、原 `bootstrap-checkpoint` 保持原样；新流程使用单独的 `bootstrap-recovery-checkpoint`。完整范围与批准见[设计 r15](docs/design/design-aca-cloud-deployment.md#r15-simplified-inspect-recovery)。
 
-1. 先完成受保护 PR、独立 Test 和 main CI，取得新受信工作流实际 SHA `B`；只有独立验证通过后，管理员才可在两个 Environment 配置实际工作区 customer ID 和精确绑定 `B` 的 OIDC 信任。
-2. 再经受保护 PR 将唯一 caller 固定到 `B` 得到候选 `C`，核验 `C` 的 main push CI 后，才可发布唯一恢复候选 `v0.1.4`。发布说明须完整写明功能/修复、`0004_pat_credential -> 0009_keepalive_rules`、停机影响及获准 UTC 窗口。用户于 2026-12-17 20:21 +08:00 将截止延至 2026-12-18 00:00 +08:00（`2026-12-17T16:00:00Z`）；当前受信实现只允许候选窗口完全落在 `2026-12-17T11:44:13Z` 至 `2026-12-17T16:00:00Z` 内，并仍须满足 50 分钟准备及 85 分钟执行预算。若本次窗口失效，须重新确认窗口、更新受信实现/取得新 SHA 并重新独立验证，不能只改 Release 说明延长授权。
-3. `aca-test` 第一次审批后的工作流只读核验原 run、原清单、现有四 App/停机状态、keepalive 外壳、唯一旧 preflight 和受限日志回执；比较原候选与 `C` 的构建归档内容，并检查原 ACR digest 仍可读且为 Linux/amd64。只上传绑定新 run 的恢复证据 artifact，不构建/推送镜像、不写 Azure tag、不启动 Job、不改 App/数据库、不重建外壳。
-4. `aca-test-bootstrap` 独立 reviewer 对本次 run/attempt 第二次批准后，工作流重新校验两次审批、全部旧/新证据、目标与窗口，并要求完整 85 分钟执行预算后才会写恢复检查点。对账环境中所有并行写入者及旧操作终态后，以原镜像执行新的只读 MySQL preflight。只有精确、唯一成功回执且数据库源结构/在途门禁通过、四 App 仍停且零副本，并且完整 Job 执行清单恰好包含原、新两次已验证成功的预检 ID，才允许封门、迁移和按 API → worker → keepalive → web 更新。额外执行即使已结束也会阻断；此检查不能替代隔离其他写入者。任意结果未知、部分 DDL、状态漂移、权限不足或窗口预算不足都停止；不得自动重跑、降级、`stamp`、恢复旧服务或绕过审批。
-5. 最后核验目标 schema、四 App digest/revision、首页/API 健康及门禁状态；保留原检查点，并只在读回确认后建立新版本水位。迁移与真实 ACA/OIDC/审批结果不由本地测试代替。
+1. 独立验证完成后，经授权的受保护 PR 合入实现，取得实际受信工作流 SHA `B`。管理员核对 `aca-test-bootstrap` 的具名独立 reviewer、防自批、禁止绕过及 `Tag: v*` 规则，配置下方日常发布参考表中的同名 Variable 和 12 个 Environment Secret，另配 `ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID`（专用 keepalive 托管身份的完整 ARM ID）。`ACA_RELEASE_OIDC_SUBJECT` 和 Azure 联合凭据必须精确绑定该 Environment、Release 事件和 `B`；不要使用仓库/组织 Secret 回退或宽泛备用信任。核验受限日志访问和现有 Job 安全模板，不能扩大权限以求通过。仅应用版本或窗口变化不需要重绑，受信工作流逻辑变化才需要更新。
+2. 经另一个受保护 PR 将唯一 caller 固定到 `B` 并映射工作区 Secret，取得候选 `C`，核验 `C` 的 main push CI。选择未占用且高于 `v0.1.3` 的正式版本，例如 `v0.1.4`；Release 说明的 `Migration and downtime` 必须包含以下四行及停机影响，并包含完整的 `Features`、`Fixes`：
 
-下列首发配置步骤说明历史首次接入所需的环境边界；**当前现场已存在 keepalive 外壳，不得再次执行创建外壳或首次 Release 的步骤。**本次恢复须严格按上方 r14 流程，不需要在本机运行 Azure 部署命令：
+   ```text
+   Recovery: v0.1.3
+   Mode: maintenance
+   Schema: 0004_pat_credential -> 0009_keepalive_rules
+   Window: <获准的UTC起点> to <获准的UTC截止>
+   ```
 
-1. **先合入实现，得到受信 SHA `B`**：审阅并合入首次受信工作流、脚本及本模板，不在此步启用或切换正式 caller。将实际合入的完整 SHA 作为 `B`，不要填分支、Tag 或尚未生成的 SHA。
-2. **管理员一次性准备 GitHub/Azure 配置**：
-   - 建立 bootstrap 专用 Entra 发布身份；仅授予既有三 App、指定迁移 Job/ACR/日志和目标环境所需权限，以及创建一个 keepalive App 必需的有界扩权。创建不存在的 App 可能涉及资源组级写权限，须明确审阅影响面；不给 Contributor、角色授权管理、Sandbox 数据面或秘密读取权限。独立 keepalive 托管身份提前准备并获目标 ACR 拉取/必要 assign 权限；**App 本身不手工创建**。
-   - 配置两个 GitHub Environments：`aca-test`、`aca-test-bootstrap`。二者均须具名独立 reviewer、防自批、禁止管理员绕过，且只有 `Tag: v*` 规则。第二个 Environment 用于等待新 App Secret 配置完成，不是第二个部署入口。
-   - 在**两个 Environment 各自**填写下表的 1 个 Variable、12 个 Secrets，再增加 Secret `ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID`（专用 keepalive 托管身份的完整 ARM ID）。资源、日志工作区、主机、tenant、bootstrap client 和 identity 在两处一致；各自的 GitHub Environment 数字 ID 和 OIDC subject 不同。不要依赖仓库/组织同名 Secret 回退，也不要放数据库连接串或运行时密钥。
-   - bootstrap 身份分别配置两个精确 OIDC 联合凭据：`environment:aca-test` 和 `environment:aca-test-bootstrap`；二者都绑定 `event_name:release` 及 `job_workflow_ref:JumpStarGroup/copilot_sandbox/.github/workflows/aca-bootstrap-trusted.yml@B`。subject 的仓库部分使用真实 claim（可能带不可变 ID），其余 issuer/audience/claim 顺序沿用下文。不能信任任意 Environment 或 `main`。
-   - 复核现有迁移 Job 为 Manual、单容器 `migration`、1/1、retry 0、timeout ≤600 秒、独立拉取身份及原生 Secret `migration-database-url`；确认私网 MySQL/TLS 和受限日志读取可用。日志回执查询使用 `https://api.loganalytics.azure.com/v1/workspaces/{workspaceId}/query`，令牌 audience 仍为 `https://api.loganalytics.io`。确认配置的是实际接收该 ACA 环境日志的工作区，保留其行/表级 RBAC；不得用扩大权限或切回 ACA 资源端点解决失败。启用前实测发布身份可读指定回执、不可读无关行或表。**不要预建门禁表、初始化零版本水位、手动升级数据库或启动旧 Job 默认命令。**
-3. **再合入唯一 caller，得到候选 `C`**：将[首次模板](.github/workflows/aca-release-bootstrap.yml.example)保存为 `.github/workflows/aca-release.yml`，将占位符替换为 `B`，经受保护 PR 合入。模板逐名引用 13 个 Secret，不使用 `secrets: inherit` 或字面空字符串；GitHub 托管 runner 已用合成 Secret 验证环境值和缺项行为。由于同名仓库/组织 Secret 可能被回退，受信候选 job 先在无 Environment 范围检查所有传入值，任何非空值都阻断；此检查不输出值。环境 job 仍逐项拒绝缺失或非法值。不能同时启用普通发布 caller。检查 `C` 的 main push `Backend checks`、`Web build` 均成功，不拿 `B` 的 CI 代替。
-4. **发布首次正式 Release**：确认受信脚本中固定的版本未占用、不可变 Release 和 Tag 保护已启用，将 Tag 固定到 `C`；填写真实功能/修复与维护影响后发布，不选预发布。沿用上文说明格式，但 schema 必须为 `Schema: 0004_pat_credential -> 0009_keepalive_rules`，`Mode: maintenance`，`Window` 换为实际获准的 UTC 窗口，留足构建、两次审批和更新时间。候选固定后不再更改说明、caller、配置或信任。
-5. **第一次审批与安全录入 Secret**：独立审批人批准 `aca-test`，评论填写 `approve <run_id>/<attempt>`。Actions 构建并绑定 backend/web digest，创建无 ingress、无业务凭据的 keepalive 外壳，以固定 sleep 命令代替业务入口，再停止并确认所有 revision 零副本。它不会提前运行 keepalive 业务；Azure 是否短暂运行外壳需实际验证。待 prepare job 成功后，管理员仅在 Azure Portal 新 App 的 Secrets 中安全新增 `app-database-url`（同一已核验应用账号/数据库、TLS），**不重启 App、不改环境变量，不把值提供给 GitHub、聊天或 Issue**。
-6. **第二次审批后由 Actions 停站和升级**：确认 Secret 准备完成、维护窗口有效、没有并行人工部署/Job/直连数据库写入者后，独立审批人批准 `aca-test-bootstrap`，同样填写当前 `approve <run_id>/<attempt>`。Actions 重核两次批准，停止 web/API/worker、确认四 App 零旧副本，再通过私网 Job 预检、持数据库锁初始化并封闭门禁、迁移，最后配置/启动 API → worker → keepalive → web，验证健康、开门并写入真实首次版本水位。旧请求可能中断；外部未知结果不自动重试。
-7. **成功后切换日常发布**：核对 Actions 摘要及真实四 App digest/revision、目标 schema、门禁和首页/数据库健康。首次默认保持 `CONDITIONAL_KEEPALIVE_ENABLED=false`，不等于已验收开启派发；独立身份权限和真实环境检查完成、另行获准后才能开启。再经 PR 将同一个 caller 替换为[普通模板](.github/workflows/aca-release.yml.example)，固定已审阅的日常受信 SHA，配置只信任该 SHA 的日常身份，撤销 bootstrap 联合凭据及扩权。后续只发布更高版本，不重放首次 Release。
+   UTC 时间格式为 `YYYY-MM-DDTHH:MM:SSZ`。正式 Release 的说明仍可编辑；本流程绑定发布事件中的原始说明，修改说明不会重新授权或触发部署。
+3. 窗口开启后，独立 reviewer 在 `aca-test-bootstrap` **批准一次**，评论填 `approve <run_id>/<attempt>`。审批前确认并持续维持唯一获准写入路径，核查旧操作终态和全部旁路写入者；Azure tag 不是原子锁。审批后入口须至少剩 135 分钟，首次写恢复检查点前仍须至少剩 85 分钟，均不含排队。无足够时间即停止。
+4. Actions 只读核验原 run、原清单、四 App 停止及零副本、keepalive 外壳、原 preflight、源码归档及原镜像 digest；保存本次恢复 artifact 并重验。首次写入是恢复 `inspect`；然后执行新的 MySQL preflight，要求精确唯一回执和原、新两次成功预检的完整 Job 历史，才封门、迁移并按 API → worker → keepalive → web 更新。其他 Job、未知状态、未结束工作、失败或预算不足均停止，不能用预检快照代替旁路隔离。
+5. 校验目标 schema、四 App digest/revision、首页/API 健康和门禁，再读回恢复 `verified` 与新版本水位。原失败 Release 仍是失败。成功后另经授权切换日常工作流并撤销恢复专属信任；日常条件保活开启仍需单独验证和授权。
 
-Azure tags 是持久检查点，不是原子锁；两个工作流共享 GitHub 并发组。独立审批须核验维护期间只有获准入口可写，不能靠 tag 读后 Merge 排除其他管理员。数据库初始化/DDL 另使用真实 MySQL advisory lock。上述实际 OIDC、权限、外壳、MySQL 和发布结果需独立环境验证，本机测试不能替代。
+**改期和失败**：不使用 Actions 的 Re-run。前次运行已终止且通过 Actions 阶段记录、现场和审计证据证明未尝试写恢复检查点、未启动新 Job、未写 Azure/数据库时，保留原记录，确认新窗口后用同一 `C` 发布下一个未占用的正式 Tag 并重新审批；不改 `B` 或 Azure 信任。若写入已发出、存在恢复水位或结果无法排除，停止并对账，不删 tag、不盲重跑、不 `stamp`、不降级数据库或启动不兼容旧镜像。
 
-**首次失败处理**：停旧服务前失败，旧站不变。只在已绑定清单、外壳准备完毕的干净 `images` 阶段，允许原 run **Re-run all jobs**、重新取得两次本 attempt 审批，沿用原 digest；已经 `verified` 仅复验。`reserved`、创建外壳中、停站中、门禁/DDL/更新中等未确认阶段一律先对账，不自动恢复或重建镜像。首次流程**不接受直接改为日常的 `retryable` 来重放**；任何人工处置须先核验 Job/ARM 终态、实际完整结构、门禁与四 App 状态并独立授权。部分 DDL 不盲重跑、不 `stamp`、不自动降级或启动不兼容旧镜像。只读 `legacy_snapshot_unfenced` 仅表示所查快照，不代表外部操作均结束。
-
-如配置键已存在而所有 Secret 仍为空，先检查 Release 指向的 caller 是否传递了名单。重跑不会采用新的 caller。确认原 run 没有 Azure 检查点、镜像清单、新 App 或迁移执行后，保留失败 Release，由发布负责人确认新的版本和窗口，再按上述 `B`、`C` 顺序修订、审阅和发布。
-
-ARM 可能对没有 Secret 的应用返回 `configuration.secrets: null`；预检将其视为无 Secret，但不会放宽迁移 Job 或第二次审批后的 keepalive Secret 要求。若摘要显示 `阶段/异常类别`，按该阶段对账，不提交原始 Azure 响应、凭据或异常详情。
+ARM 可能对没有 Secret 的应用返回 `configuration.secrets: null`；预检将其视为无 Secret，但不会放宽迁移 Job 或 keepalive Secret 要求。若摘要显示 `阶段/异常类别`，按该阶段对账，不提交原始 Azure 响应、凭据或异常详情。
 
 `migration_log_workspace_access_denied` 表示配置的工作区拒绝了读取回执，不等于迁移 Job 没有执行；先检查目标工作区和已有条件化角色，再对账实际 Job、检查点与库结构。查询成功但回执尚未入库时，流程仍有界等待；重复回执或归属不符会阻断。
 
