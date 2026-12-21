@@ -4,8 +4,10 @@ import io
 import json
 import tarfile
 import zipfile
+from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from alembic import command
@@ -212,6 +214,74 @@ def test_continuation_checkpoint_is_canonical_and_bounded(bootstrap_module, stag
     assert bootstrap.ContinuationCheckpoint.parse(encoded) == checkpoint
     with pytest.raises(bootstrap.ReleaseError, match="bootstrap_continuation_checkpoint_invalid"):
         bootstrap.ContinuationCheckpoint.parse(encoded.replace("|" + stage + "|", "|unknown|"))
+
+
+@pytest.mark.parametrize(("scenario", "error"), (
+    ("arm_revision_projection", None),
+    ("app_cooldown_changed", "bootstrap_continuation_api_baseline_mismatch"),
+    ("old_polling_changed", "bootstrap_continuation_api_baseline_mismatch"),
+    ("new_suffix_changed", "bootstrap_continuation_api_configuration_mismatch"),
+    ("new_storage_explicit_null", "bootstrap_continuation_api_configuration_mismatch"),
+    ("new_environment_changed", "bootstrap_continuation_api_configuration_mismatch"),
+    ("app_environment_changed", "bootstrap_continuation_api_configuration_mismatch"),
+))
+def test_continuation_verifies_api_revision_with_arm_projection(bootstrap_module, scenario, error):
+    bootstrap = bootstrap_module
+    release = bootstrap.release
+    host = "test.azurecr.io"
+    old_digest = "sha256:" + "a" * 64
+    new_digest = "sha256:" + "b" * 64
+    image = release.image_ref(host, "api", new_digest)
+    old_template = {
+        "revisionSuffix": "",
+        "scale": {"minReplicas": 1, "maxReplicas": 1, "cooldownPeriod": 300, "pollingInterval": 30},
+        "containers": [{"name": "api", "image": release.image_ref(host, "api", old_digest),
+                        "resources": {"cpu": 0.5, "memory": "1Gi", "ephemeralStorage": "2Gi"},
+                        "env": [{"name": "DATABASE_URL", "secretRef": "app-database-url"}]}],
+    }
+    record = {"identity": {"type": "UserAssigned"}, "properties": {
+        "configuration": {"activeRevisionsMode": "Single"}, "template": old_template,
+        "runningStatus": "Stopped", "latestRevisionName": bootstrap.FAILED_API_REVISION,
+        "latestReadyRevisionName": bootstrap.FAILED_API_REVISION,
+    }}
+    document = {"fingerprints": {"api": bootstrap.configuration(record)}, "base": {"api": old_digest},
+                "digests": {"backend": new_digest}}
+    az = SimpleNamespace(registry_host=host, target={"mysql_host": "db.example.test"})
+    az.configured_template = lambda *args: bootstrap.BootstrapAzure.configured_template(az, *args)
+    az.legacy_app = lambda _: record
+    az.stopped_legacy = lambda _: True
+    app_template = az.configured_template("api", old_template, image, "r50244236678-a1", None)
+    record["properties"]["template"] = app_template
+    before, after = deepcopy(old_template), deepcopy(app_template)
+    for revision in (before, after):
+        revision["revisionSuffix"] = None
+        revision["scale"].update(cooldownPeriod=None, pollingInterval=None)
+        del revision["containers"][0]["resources"]["ephemeralStorage"]
+    az.revisions = lambda _: [
+        {"name": "ca-sandbox-api--legacy", "properties": {"template": before, "active": False}},
+        {"name": bootstrap.FAILED_API_REVISION, "properties": {
+            "template": after, "active": True, "provisioningState": "Provisioned",
+            "healthState": "Healthy", "replicas": 0,
+        }},
+    ]
+    if scenario == "app_cooldown_changed":
+        app_template["scale"]["cooldownPeriod"] = 360
+    elif scenario == "old_polling_changed":
+        before["scale"]["pollingInterval"] = 60
+    elif scenario == "new_suffix_changed":
+        after["revisionSuffix"] = "different"
+    elif scenario == "new_storage_explicit_null":
+        after["containers"][0]["resources"]["ephemeralStorage"] = None
+    elif scenario == "new_environment_changed":
+        after["containers"][0]["env"][0]["secretRef"] = "other"
+    elif scenario == "app_environment_changed":
+        app_template["containers"][0]["env"][0]["secretRef"] = "other"
+
+    if error:
+        with pytest.raises(bootstrap.ReleaseError, match=f"^{error}$"):
+            bootstrap.verify_failed_api_revision(az, document, None)
+    else:
+        assert bootstrap.verify_failed_api_revision(az, document, None) == (image, bootstrap.FAILED_API_REVISION)
 
 
 @pytest.mark.parametrize(("scenario", "error"), (
@@ -510,7 +580,8 @@ def test_continuation_checkpoint_preserves_original_tags_and_rejects_replay(
         assert len(writes) == 1
 
 
-@pytest.mark.parametrize("scenario", ("valid", "short_execution_name", "wrong_args", "wrong_receipt"))
+@pytest.mark.parametrize("scenario", ("valid", "arm_empty_storage", "short_execution_name", "wrong_args",
+                                      "wrong_receipt", "storage_set", "cpu_changed"))
 def test_failed_recovery_job_verification_binds_all_three_fixed_executions(
         bootstrap_module, scenario):
     bootstrap = bootstrap_module
@@ -552,13 +623,20 @@ def test_failed_recovery_job_verification_binds_all_three_fixed_executions(
             args.append(source)
         if scenario == "wrong_args" and action == "upgrade":
             args[-1] = "0007_wechat_attempts"
+        execution_resources = dict(resources)
+        if scenario == "arm_empty_storage":
+            execution_resources["ephemeralStorage"] = ""
+        elif scenario == "storage_set" and action == "bootstrap":
+            execution_resources["ephemeralStorage"] = "2Gi"
+        elif scenario == "cpu_changed" and action == "bootstrap":
+            execution_resources.update(cpu=0.5, ephemeralStorage="")
         container = {
             "name": "migration", "image": image, "command": ["python", "-m", "backend.cloud_release"],
             "args": args,
             "env": [{"name": "DATABASE_URL", "secretRef": aca.MIGRATION_SECRET},
                     {"name": "DATABASE_TLS_REQUIRED", "value": "true"},
                     {"name": "MYSQL_HOST", "value": az.target["mysql_host"]}],
-            "resources": resources,
+            "resources": execution_resources,
         }
         return {"id": path, "properties": {
             "status": "Succeeded", "startTime": "2026-12-18T07:00:00Z",
@@ -583,7 +661,7 @@ def test_failed_recovery_job_verification_binds_all_three_fixed_executions(
         return receipt
 
     az.job_result = job_result
-    if scenario == "valid":
+    if scenario in {"valid", "arm_empty_storage"}:
         verified = bootstrap.verify_failed_recovery_executions(
             az, original_id, "2026-12-18T06:00:00Z",
             {"digests": {"backend": backend_digest}}, None)
@@ -594,6 +672,8 @@ def test_failed_recovery_job_verification_binds_all_three_fixed_executions(
             "short_execution_name": "migration_execution_history_changed",
             "wrong_args": "bootstrap_continuation_execution_mismatch",
             "wrong_receipt": "bootstrap_continuation_execution_receipt_mismatch",
+            "storage_set": "bootstrap_continuation_execution_mismatch",
+            "cpu_changed": "bootstrap_continuation_execution_mismatch",
         }[scenario]
         with pytest.raises(aca.ReleaseError, match=error):
             bootstrap.verify_failed_recovery_executions(
