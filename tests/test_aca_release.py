@@ -4,8 +4,10 @@ import io
 import json
 import tarfile
 import zipfile
+from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from alembic import command
@@ -212,6 +214,74 @@ def test_continuation_checkpoint_is_canonical_and_bounded(bootstrap_module, stag
     assert bootstrap.ContinuationCheckpoint.parse(encoded) == checkpoint
     with pytest.raises(bootstrap.ReleaseError, match="bootstrap_continuation_checkpoint_invalid"):
         bootstrap.ContinuationCheckpoint.parse(encoded.replace("|" + stage + "|", "|unknown|"))
+
+
+@pytest.mark.parametrize(("scenario", "error"), (
+    ("arm_revision_projection", None),
+    ("app_cooldown_changed", "bootstrap_continuation_api_baseline_mismatch"),
+    ("old_polling_changed", "bootstrap_continuation_api_baseline_mismatch"),
+    ("new_suffix_changed", "bootstrap_continuation_api_configuration_mismatch"),
+    ("new_storage_explicit_null", "bootstrap_continuation_api_configuration_mismatch"),
+    ("new_environment_changed", "bootstrap_continuation_api_configuration_mismatch"),
+    ("app_environment_changed", "bootstrap_continuation_api_configuration_mismatch"),
+))
+def test_continuation_verifies_api_revision_with_arm_projection(bootstrap_module, scenario, error):
+    bootstrap = bootstrap_module
+    release = bootstrap.release
+    host = "test.azurecr.io"
+    old_digest = "sha256:" + "a" * 64
+    new_digest = "sha256:" + "b" * 64
+    image = release.image_ref(host, "api", new_digest)
+    old_template = {
+        "revisionSuffix": "",
+        "scale": {"minReplicas": 1, "maxReplicas": 1, "cooldownPeriod": 300, "pollingInterval": 30},
+        "containers": [{"name": "api", "image": release.image_ref(host, "api", old_digest),
+                        "resources": {"cpu": 0.5, "memory": "1Gi", "ephemeralStorage": "2Gi"},
+                        "env": [{"name": "DATABASE_URL", "secretRef": "app-database-url"}]}],
+    }
+    record = {"identity": {"type": "UserAssigned"}, "properties": {
+        "configuration": {"activeRevisionsMode": "Single"}, "template": old_template,
+        "runningStatus": "Stopped", "latestRevisionName": bootstrap.FAILED_API_REVISION,
+        "latestReadyRevisionName": bootstrap.FAILED_API_REVISION,
+    }}
+    document = {"fingerprints": {"api": bootstrap.configuration(record)}, "base": {"api": old_digest},
+                "digests": {"backend": new_digest}}
+    az = SimpleNamespace(registry_host=host, target={"mysql_host": "db.example.test"})
+    az.configured_template = lambda *args: bootstrap.BootstrapAzure.configured_template(az, *args)
+    az.legacy_app = lambda _: record
+    az.stopped_legacy = lambda _: True
+    app_template = az.configured_template("api", old_template, image, "r50244236678-a1", None)
+    record["properties"]["template"] = app_template
+    before, after = deepcopy(old_template), deepcopy(app_template)
+    for revision in (before, after):
+        revision["revisionSuffix"] = None
+        revision["scale"].update(cooldownPeriod=None, pollingInterval=None)
+        del revision["containers"][0]["resources"]["ephemeralStorage"]
+    az.revisions = lambda _: [
+        {"name": "ca-sandbox-api--legacy", "properties": {"template": before, "active": False}},
+        {"name": bootstrap.FAILED_API_REVISION, "properties": {
+            "template": after, "active": True, "provisioningState": "Provisioned",
+            "healthState": "Healthy", "replicas": 0,
+        }},
+    ]
+    if scenario == "app_cooldown_changed":
+        app_template["scale"]["cooldownPeriod"] = 360
+    elif scenario == "old_polling_changed":
+        before["scale"]["pollingInterval"] = 60
+    elif scenario == "new_suffix_changed":
+        after["revisionSuffix"] = "different"
+    elif scenario == "new_storage_explicit_null":
+        after["containers"][0]["resources"]["ephemeralStorage"] = None
+    elif scenario == "new_environment_changed":
+        after["containers"][0]["env"][0]["secretRef"] = "other"
+    elif scenario == "app_environment_changed":
+        app_template["containers"][0]["env"][0]["secretRef"] = "other"
+
+    if error:
+        with pytest.raises(bootstrap.ReleaseError, match=f"^{error}$"):
+            bootstrap.verify_failed_api_revision(az, document, None)
+    else:
+        assert bootstrap.verify_failed_api_revision(az, document, None) == (image, bootstrap.FAILED_API_REVISION)
 
 
 @pytest.mark.parametrize(("scenario", "error"), (

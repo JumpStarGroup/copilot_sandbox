@@ -957,6 +957,23 @@ def verify_failed_recovery_executions(
     return expected_ids
 
 
+def project_api_revision_template(template, app_template, suffix):
+    # ARM revision GETs leave these App template fields null or omit them.
+    projected = copy.deepcopy(template)
+    if projected.get("revisionSuffix", "") is None:
+        projected["revisionSuffix"] = suffix
+    scale, app_scale = projected.get("scale"), app_template.get("scale")
+    if isinstance(scale, dict) and isinstance(app_scale, dict):
+        for key in ("cooldownPeriod", "pollingInterval"):
+            if key in scale and scale[key] is None and key in app_scale:
+                scale[key] = app_scale[key]
+    resources = release.single(projected).get("resources")
+    app_resources = release.single(app_template).get("resources")
+    if isinstance(resources, dict) and isinstance(app_resources, dict) and "ephemeralStorage" in app_resources:
+        resources.setdefault("ephemeralStorage", app_resources["ephemeralStorage"])
+    return projected
+
+
 def verify_failed_api_revision(az, document, client_id):
     record = az.legacy_app("api")
     props = record["properties"]
@@ -978,20 +995,23 @@ def verify_failed_api_revision(az, document, client_id):
             baseline.append(item)
     if len(baseline) != 1:
         raise ReleaseError("bootstrap_continuation_api_baseline_revision_ambiguous")
-    baseline_template = baseline[0]["properties"]["template"]
+    app_template = props["template"]
+    baseline_template = project_api_revision_template(baseline[0]["properties"]["template"], app_template, "")
     baseline_record = copy.deepcopy(record)
     baseline_record["properties"]["template"] = baseline_template
     if (configuration(baseline_record) != document["fingerprints"]["api"]
             or release.checked_digest(release.single(baseline_template)["image"]) != document["base"]["api"]):
         raise ReleaseError("bootstrap_continuation_api_baseline_mismatch")
     expected_image = release.image_ref(az.registry_host, "api", document["digests"]["backend"])
-    expected_template = az.configured_template(
-        "api", baseline_template, expected_image, f"r{FAILED_RUN}-a{FAILED_ATTEMPT}", client_id)
+    suffix = f"r{FAILED_RUN}-a{FAILED_ATTEMPT}"
+    expected_template = az.configured_template("api", baseline_template, expected_image, suffix, client_id)
     active = [item for item in revisions if item.get("properties", {}).get("active") is True]
+    target_template = target.get("template")
     if (len(active) != 1 or active[0].get("name") != FAILED_API_REVISION
             or target.get("provisioningState") != "Provisioned" or target.get("healthState") != "Healthy"
-            or target.get("replicas") != 0 or target.get("template") != expected_template
-            or props.get("template") != expected_template):
+            or target.get("replicas") != 0 or app_template != expected_template
+            or not isinstance(target_template, dict)
+            or project_api_revision_template(target_template, expected_template, suffix) != expected_template):
         raise ReleaseError("bootstrap_continuation_api_configuration_mismatch")
     return expected_image, FAILED_API_REVISION
 
