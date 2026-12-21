@@ -22,7 +22,7 @@
 ### 2. 新的一次性受控执行
 
 1. **固定新的发布控制版本，不改变已迁移应用内容。** Dev 在同分支为本 null 修复和本续接协议实现独立、默认不可达的一次性受信入口；普通 `recovery-complete` 对已存在恢复检查点仍拒绝。发布控制代码经独立验证及受保护 PR 合入获得新受信 `B2`，按原 r15 的最小权限、精确 OIDC subject 配置并读回，再由单一 caller 的受保护 PR 固定 `B2`，取得 main CI 通过的候选 `C2`。以原 `C0`、`v0.1.3` 与 `C2` 的构建归档逐项比较路径、权限与内容，必须相同，复用原 artifact 两个已存在且平台匹配的镜像 digest，不构建或推送应用镜像；与 `C0` 不等价则停止，不把新提交 SHA 冒充旧镜像的源码。保留旧失败 Release 的结果，新的正式递增 Release 说明须明确唯一 continuation 标记、原 run/attempt、固定 schema、实际窗口及停机影响；不允许修改旧说明续权。
-2. **新批准与串行。** 仅 `published` 正式 Release、当前新的不可变 Tag→`C2`、成功 main CI、一次 `aca-test-bootstrap` 独立 reviewer 审批及新 run/attempt `1` 才可调用；审批前无 Azure 身份，审批人与发起人不同、不管理员绕过。沿用 `aca-test-release` 同一串行组、原目标 allowlist、精确 OIDC、原构件、说明哈希和单一审批约束；进入窗口后准备须至少剩 135 分钟、首次后续写入前至少剩 85 分钟，后续动作保留既有有界预算和窗口检查。旧审批不能授权新运行；更改说明、过期、候选变化或任一证据失效即停止。
+2. **新批准与串行。** 仅 `published` 正式 Release、当前新的不可变 Tag→`C2`、成功 main CI、一次 `aca-test-bootstrap` 独立 reviewer 审批及新 run/attempt `1` 才可调用；审批前无 Azure 身份，审批人与发起人不同、不管理员绕过。沿用 `aca-test-release` 同一串行组、原目标 allowlist、精确 OIDC、原构件、说明哈希和单一审批约束；进入窗口后准备须至少剩 60 分钟、首次后续写入前至少剩 25 分钟，后续动作保留既有有界预算和窗口检查。旧审批不能授权新运行；更改说明、过期、候选变化或任一证据失效即停止。
 3. **先观察，再记录一次性续接身份。** 在步骤 1 全量证据、步骤 1.3 数据库 inspect、步骤 1.4 DBA 或等效 idle 核验、步骤 1.5 四 App 和持续隔离均满足后，写入**独立的** `bootstrap-continuation-checkpoint`，绑定原 checkpoint 原文摘要、原 artifact digest、`C0`、新 Release/`C2`、新 run/attempt、新审批与当前阶段；仅此新标记可推进，保留原 `bootstrap-checkpoint` 和 `bootstrap-recovery-checkpoint` 的值不变。写前核对新标记和日常水位不存在、tag 容量足够，写后逐项读回并确认其他 tags 未变。每次可变操作前重核授权、窗口、原/新检查点、完整 Job 执行集合和相应 App 的预期状态；tag Merge 非原子锁，不替代旁路隔离和串行。任何请求结果未知、断电或取消后停止，不把已记录的待执行阶段视为可安全重放。
 4. **从已确认的 API 启动继续，不再修改 API 模板。** 对齐后从 `start-api` 开始，记录“准备启动”后仅启动现有目标 revision、等待实际 Running/Healthy/期望 digest 和副本；再依次对 worker、keepalive、web 执行原 `configure → start（若停止）→ ready`，逐项记录与读回，继续使用原镜像和保活关闭配置。任何启动/更新失败或结果未知都停止，不启动旧版本或跳过到下一项。执行期间 gate 保持 fenced；仅启动已验证可识别门闩的目标应用，外部旁路继续隔离。`web` 首页与 `/api/health` 的就绪探测按现有协议，不将维护期间的健康探针当成业务开放。
 5. **最后开门，严格使用旧 owner。** 四 App 配置、目标 revision 和健康均核实后，再查原、新检查点和完整 Job 历史、当次审批、窗口及旁路隔离。只有旧 owner 的一次性 `50244236678-1-reopen`、`C0`、目标 `0009_keepalive_rules` 才可执行；既有 `reopen` 自身重验 `fenced`、目标 schema、`inflight=false` 与 `idle=true`，失败或未知停止，不修改 owner、不补写成功。以精确新 execution ID 与唯一回执验证 `opened/open`，再做首页/API、四 App、目标 schema 和 gate 核验；现有 `verify` 使用旧 run 检查 revision 命名，新续接中各 App 的 revision 可能分别带旧/新 run，必须按**每个 App 明确保存的实际目标 revision**及 digest 核验，不以统一新 run 正则冒充兼容。
@@ -34,11 +34,12 @@
 | --- | --- |
 | AC-03a/11a/13 | 注入旧 owner/新 owner 混淆、schema 非目标、gate 非 fenced、inflight/idle 不明、旁路未隔离、inspect 失败/重放/未知；断言零 App 启动、零升级/重开。唯一正例用旧 owner 执行只读 inspect 和最终 reopen，新的 run 身份单独留痕。 |
 | AC-11a/13 | 旧 run/attempt/Release/artifact/Job ID、模板、回执、分页、预检历史、tag 变化、API revision/配置漂移、额外 Job、已存在续接标记逐一故障注入；首写、启动、PATCH、reopen、最终 tags 的超时/结果未知不得自动重试。保证旧阶段及 Job 记录不重放，尤其 upgrade 调用数为零。 |
-| AC-07a/08a/09 | 校验新正式 Release、归档等价、原 OCI digest、唯一 Environment 审批、固定 `B2`、窗口 135/85 分钟、并发串行；待批、错身份、修改说明、非首 attempt 或过期时无 Azure 写入。敏感内容不出日志和证据。 |
+| AC-07a/08a/09 | 校验新正式 Release、归档等价、原 OCI digest、唯一 Environment 审批、固定 `B2`、一次性 continuation 的准备入口 60 分钟及首次后续写入前 25 分钟门槛（首次恢复仍为 135/85 分钟）、并发串行；待批、错身份、修改说明、非首 attempt 或过期时无 Azure 写入。敏感内容不出日志和证据。 |
 | AC-10a/10b/12 | 四 App 按 API→worker→keepalive→web，API 保留旧目标 revision、后三个可属新 run；digest、实际配置和健康均逐项验证后才可 reopen/最终水位；模拟版本不符、零副本、失败和门闩未开均不可报告成功。实际恢复后执行授权 Web 专项/回归并留证。 |
 
 - **阻塞分类**：本设计还需人类批准；Dev 可先用合成数据验证 null 修复，但不能在未批准 r16 时实现或运行续接。专用 MySQL 可获准后隔离验证旧 owner、目标 schema 和 in-flight，缺少则记录未运行；真实数据库只读检查、环境负责人持续隔离、发布窗口和当次独立审批是**真实执行条件**，不要求 Dev 在本地接触真实数据。具体开发拆分由 Dev 在其记录维护。
 - **人类批准**：本对话用户（未提供姓名）于 **2026-12-18 15:50:52 +08:00** 明确回复“批准新草案”，批准本节 r16 的当前完整内容和范围，准许交 `SDLCRole_Dev` 实施。批准仅覆盖该一次性 `v0.1.7/update-api` 续接设计；不授权提交/推送、Azure/GitHub 配置变更、创建新 Release、当次 Environment 审批、业务接受或现场部署。实施及独立验证通过后仍需分别取得环境与执行授权。
+- **续接预算决定**：本对话用户于 **2026-12-21 10:43 +08:00** 明确“60/25 分钟是我的设计决定”。据此，本节一次性 continuation 的准备入口采用 60 分钟、首次后续写入前采用 25 分钟；其他首次恢复流程仍采用 135/85 分钟。该预算是各阶段的最低剩余时间门槛，不承诺入口后 60 分钟内一定完成；后续检查不足时必须失败关闭并人工对账，不得削弱检查点、审批或未知结果门禁。
 - **状态**：r16，2026-12-18，Architect；**已获人类批准，可交 Dev 实施**。旧 r15 的 `update-api` 后禁止重跑继续有效，直到实现、独立验证和相应环境授权完成。
 - **Issue 跟踪**：已读取 #1 与最后一页阶段评论；本机后续 v0.1.7 状态较 Issue 更新。当前可用 MCP 未发现评论写入工具，按本任务既有工作流未换用未确认的备用写路径；本草案尚未同步。未修改 Issue、代码、数据库、Azure 或 GitHub 配置。
 

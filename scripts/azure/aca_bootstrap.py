@@ -27,6 +27,8 @@ OLD_APPS = ("api", "worker", "web")
 FIRST_TAG = "v0.1.3"
 PREPARE_BUDGET_SECONDS = 135 * 60
 COMPLETE_BUDGET_SECONDS = 85 * 60
+CONTINUATION_PREPARE_BUDGET_SECONDS = 60 * 60
+CONTINUATION_COMPLETE_BUDGET_SECONDS = 25 * 60
 SOURCE = "0004_pat_credential"
 TARGET = "0009_keepalive_rules"
 ORIGINAL_RUN = "49961704500"
@@ -37,6 +39,8 @@ FAILED_RUN = "50244236678"
 FAILED_ATTEMPT = "1"
 FAILED_CANDIDATE_SHA = "213b5986b6fa598911130dfea4b29b642e903db8"
 FAILED_TRUSTED_SHA = "f5b1a3429a5a9d4049471d213d351283f378a577"
+FAILED_CANDIDATE_JOB = "aca-test / Verify first Release candidate"
+FAILED_RECOVERY_JOB = "aca-test / Verify evidence and recover the ACA deployment"
 FAILED_ARTIFACT_ID = "17204141839"
 FAILED_ARTIFACT_DIGEST = "sha256:8abba6aca132fc1c510bbd644ef5b0194c84f9543ddf5473c329ce5f179a7652"
 FAILED_EXECUTIONS = {
@@ -797,12 +801,9 @@ def failed_recovery_release():
     jobs = jobs_response.get("jobs")
     if jobs_response.get("total_count") != 2 or not isinstance(jobs, list) or len(jobs) != 2:
         raise ReleaseError("bootstrap_continuation_original_jobs_incomplete")
-    by_name = {item.get("name"): item for item in jobs if isinstance(item, dict)}
-    candidate_job = by_name.get("Verify first Release candidate")
-    recovery_job = by_name.get("Verify evidence and recover the ACA deployment")
-    if (len(by_name) != 2 or not candidate_job or not recovery_job
-            or any(str(item.get("run_attempt")) != FAILED_ATTEMPT
-                   for item in (candidate_job, recovery_job))
+    candidate_job, recovery_job = verify_failed_recovery_jobs(jobs)
+    if (any(str(item.get("run_attempt")) != FAILED_ATTEMPT
+            for item in (candidate_job, recovery_job))
             or candidate_job.get("conclusion") != "success"
             or recovery_job.get("conclusion") != "failure"):
         raise ReleaseError("bootstrap_continuation_original_jobs_mismatch")
@@ -840,6 +841,17 @@ def failed_recovery_release():
             or re.findall(r"^Recovery: ([^\r\n]*)\r?$", section[1], re.M) != [FIRST_TAG]):
         raise ReleaseError("bootstrap_continuation_original_release_notes_mismatch")
     return release.Candidate("v0.1.7", FAILED_CANDIDATE_SHA, release_id), record, run, plan
+
+
+def verify_failed_recovery_jobs(jobs):
+    if not isinstance(jobs, list) or len(jobs) != 2:
+        raise ReleaseError("bootstrap_continuation_original_jobs_incomplete")
+    by_name = {item.get("name"): item for item in jobs if isinstance(item, dict)}
+    candidate_job = by_name.get(FAILED_CANDIDATE_JOB)
+    recovery_job = by_name.get(FAILED_RECOVERY_JOB)
+    if len(by_name) != 2 or not candidate_job or not recovery_job:
+        raise ReleaseError("bootstrap_continuation_original_jobs_mismatch")
+    return candidate_job, recovery_job
 
 
 def _utc_datetime(value):
@@ -1178,12 +1190,12 @@ def verify_continuation_inspect(az, document, evidence):
 
 
 def continuation_prepare(az, selected, plan, run, attempt, candidate_dir, original_dir):
-    plan.check_window(PREPARE_BUDGET_SECONDS)
+    plan.check_window(CONTINUATION_PREPARE_BUDGET_SECONDS)
     evidence = continuation_source_evidence(
         az, selected, plan, run, attempt, candidate_dir, original_dir)
     original = evidence["original"]
     recovery = az.recovery_checkpoint()
-    check_recovery_authorization(selected, plan, COMPLETE_BUDGET_SECONDS)
+    check_recovery_authorization(selected, plan, CONTINUATION_COMPLETE_BUDGET_SECONDS)
     if (az.bootstrap_checkpoint() != original or az.recovery_checkpoint() != recovery
             or az.continuation_checkpoint() is not None or release.KEY in az.tags()):
         raise ReleaseError("bootstrap_continuation_checkpoint_changed")
@@ -1209,7 +1221,7 @@ def continuation_prepare(az, selected, plan, run, attempt, candidate_dir, origin
 
 
 def continuation_complete(az, selected, plan, run, attempt, candidate_dir, original_dir):
-    plan.check_window(COMPLETE_BUDGET_SECONDS)
+    plan.check_window(CONTINUATION_COMPLETE_BUDGET_SECONDS)
     original = az.bootstrap_checkpoint()
     recovery = az.recovery_checkpoint()
     if original is None or recovery is None or az.continuation_checkpoint() is not None:
@@ -1243,7 +1255,7 @@ def continuation_complete(az, selected, plan, run, attempt, candidate_dir, origi
     if verify_failed_api_revision(az, document, evidence["client_id"]) != (
             api_image, evidence["api_revision"]):
         raise ReleaseError("bootstrap_continuation_api_revision_changed")
-    check_recovery_authorization(selected, plan, COMPLETE_BUDGET_SECONDS)
+    check_recovery_authorization(selected, plan, CONTINUATION_COMPLETE_BUDGET_SECONDS)
     assert_continuation_history(
         az, (evidence["original_execution"], *evidence["failed_executions"], expected_inspect_execution),
         evidence["history_cutoff"], inspect_execution=expected_inspect_execution)
