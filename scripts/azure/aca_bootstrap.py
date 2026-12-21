@@ -915,6 +915,13 @@ def assert_continuation_history(az, expected_ids, cutoff, *, inspect_execution=N
     az.assert_execution_history(expected_ids, allow_terminal_before=cutoff)
 
 
+def execution_resources(resources):
+    # ARM execution GETs report an unset ephemeralStorage as "" while the Job template omits it.
+    if isinstance(resources, dict) and resources.get("ephemeralStorage") == "":
+        return {key: value for key, value in resources.items() if key != "ephemeralStorage"}
+    return resources
+
+
 def verify_failed_recovery_executions(
         az, original_execution, cutoff, old_document, old_plan, *, additional_expected=()):
     expected_ids = tuple(f"{az.job}/executions/{name}" for name in FAILED_EXECUTIONS.values())
@@ -944,7 +951,7 @@ def verify_failed_recovery_executions(
                     {"name": "DATABASE_URL", "secretRef": release.MIGRATION_SECRET},
                     {"name": "DATABASE_TLS_REQUIRED", "value": "true"},
                     {"name": "MYSQL_HOST", "value": az.target["mysql_host"]},
-                ] or container.get("resources") != container_template.get("resources")):
+                ] or execution_resources(container.get("resources")) != container_template.get("resources")):
             raise ReleaseError("bootstrap_continuation_execution_mismatch")
         interval = _job_interval(props.get("startTime"), props.get("endTime"))
         receipt = az.job_result(name, correlation, action, interval=interval)

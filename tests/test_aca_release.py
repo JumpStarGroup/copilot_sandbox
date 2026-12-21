@@ -580,7 +580,8 @@ def test_continuation_checkpoint_preserves_original_tags_and_rejects_replay(
         assert len(writes) == 1
 
 
-@pytest.mark.parametrize("scenario", ("valid", "short_execution_name", "wrong_args", "wrong_receipt"))
+@pytest.mark.parametrize("scenario", ("valid", "arm_empty_storage", "short_execution_name", "wrong_args",
+                                      "wrong_receipt", "storage_set", "cpu_changed"))
 def test_failed_recovery_job_verification_binds_all_three_fixed_executions(
         bootstrap_module, scenario):
     bootstrap = bootstrap_module
@@ -622,13 +623,20 @@ def test_failed_recovery_job_verification_binds_all_three_fixed_executions(
             args.append(source)
         if scenario == "wrong_args" and action == "upgrade":
             args[-1] = "0007_wechat_attempts"
+        execution_resources = dict(resources)
+        if scenario == "arm_empty_storage":
+            execution_resources["ephemeralStorage"] = ""
+        elif scenario == "storage_set" and action == "bootstrap":
+            execution_resources["ephemeralStorage"] = "2Gi"
+        elif scenario == "cpu_changed" and action == "bootstrap":
+            execution_resources.update(cpu=0.5, ephemeralStorage="")
         container = {
             "name": "migration", "image": image, "command": ["python", "-m", "backend.cloud_release"],
             "args": args,
             "env": [{"name": "DATABASE_URL", "secretRef": aca.MIGRATION_SECRET},
                     {"name": "DATABASE_TLS_REQUIRED", "value": "true"},
                     {"name": "MYSQL_HOST", "value": az.target["mysql_host"]}],
-            "resources": resources,
+            "resources": execution_resources,
         }
         return {"id": path, "properties": {
             "status": "Succeeded", "startTime": "2026-12-18T07:00:00Z",
@@ -653,7 +661,7 @@ def test_failed_recovery_job_verification_binds_all_three_fixed_executions(
         return receipt
 
     az.job_result = job_result
-    if scenario == "valid":
+    if scenario in {"valid", "arm_empty_storage"}:
         verified = bootstrap.verify_failed_recovery_executions(
             az, original_id, "2026-12-18T06:00:00Z",
             {"digests": {"backend": backend_digest}}, None)
@@ -664,6 +672,8 @@ def test_failed_recovery_job_verification_binds_all_three_fixed_executions(
             "short_execution_name": "migration_execution_history_changed",
             "wrong_args": "bootstrap_continuation_execution_mismatch",
             "wrong_receipt": "bootstrap_continuation_execution_receipt_mismatch",
+            "storage_set": "bootstrap_continuation_execution_mismatch",
+            "cpu_changed": "bootstrap_continuation_execution_mismatch",
         }[scenario]
         with pytest.raises(aca.ReleaseError, match=error):
             bootstrap.verify_failed_recovery_executions(
