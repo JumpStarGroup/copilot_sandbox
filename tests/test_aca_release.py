@@ -261,7 +261,9 @@ def test_continuation_starts_exact_api_then_updates_apps_and_never_replays_upgra
     monkeypatch.setattr(bootstrap, "verify_failed_api_revision",
                         lambda *args: (api_revision, bootstrap.FAILED_API_REVISION))
     monkeypatch.setattr(bootstrap, "check_original_app", lambda *args: None)
-    monkeypatch.setattr(bootstrap, "check_recovery_authorization", lambda *args: None)
+    authorization_budgets = []
+    monkeypatch.setattr(bootstrap, "check_recovery_authorization",
+                        lambda selected, plan, budget: authorization_budgets.append(budget))
     def check_history(*args, **kwargs):
         if scenario == "duplicate_after_inspect":
             raise aca.ReleaseError("bootstrap_continuation_correlation_already_used")
@@ -356,6 +358,7 @@ def test_continuation_starts_exact_api_then_updates_apps_and_never_replays_upgra
             bootstrap.continuation_complete(az, selected, plan, "42", "1", "", "")
     else:
         bootstrap.continuation_complete(az, selected, plan, "42", "1", "", "")
+        assert authorization_budgets[0] == 25 * 60
         names = [name for kind, name in events if kind in {"start", "update"}]
         assert names == ["api", "worker", "worker", "keepalive", "keepalive", "web", "web"]
         assert events.index(("start", "api")) < events.index(("update", "worker"))
@@ -447,10 +450,13 @@ def test_continuation_prepare_stops_before_job_when_old_correlation_exists(
     evidence = {"original": "original", "original_execution": old_id, "failed_executions": (),
                 "history_cutoff": "2026-12-02T00:00:00Z"}
     monkeypatch.setattr(bootstrap, "continuation_source_evidence", lambda *args, **kwargs: evidence)
-    monkeypatch.setattr(bootstrap, "check_recovery_authorization", lambda *args: None)
+    authorization_budgets = []
+    monkeypatch.setattr(bootstrap, "check_recovery_authorization",
+                        lambda selected, plan, budget: authorization_budgets.append(budget))
     plan = type("Plan", (), {"check_window": lambda self, budget: None})()
     with pytest.raises(bootstrap.ReleaseError, match="bootstrap_continuation_correlation_already_used"):
         bootstrap.continuation_prepare(az, None, plan, "42", "1", "", "")
+    assert authorization_budgets == [25 * 60]
 
 
 @pytest.mark.parametrize(("scenario", "error"), (
@@ -761,6 +767,42 @@ def test_bootstrap_recovery_final_watermark_preserves_original_and_unrelated_tag
     assert tags["keep"] == "value"
 
 
+@pytest.mark.parametrize(("phase", "budget"), (("prepare", 60 * 60), ("complete", 25 * 60)))
+@pytest.mark.parametrize("offset", (-1, 0))
+def test_continuation_window_boundary_before_cloud_reads(
+        bootstrap_module, release_modules, monkeypatch, phase, budget, offset):
+    from datetime import datetime, timedelta, timezone
+    from release_gate import Cutover
+
+    bootstrap = bootstrap_module
+    _, gate = release_modules
+    now = datetime(2026, 12, 21, 2, 0, tzinfo=timezone.utc)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    class CloudReadReached(Exception):
+        pass
+
+    def cloud_read(*args, **kwargs):
+        raise CloudReadReached
+
+    monkeypatch.setattr(gate, "datetime", FrozenDateTime)
+    monkeypatch.setattr(bootstrap, "continuation_source_evidence", cloud_read)
+    az = type("Azure", (), {"bootstrap_checkpoint": cloud_read})()
+    plan = Cutover("maintenance", bootstrap.SOURCE, bootstrap.TARGET, "a" * 64,
+                   (now, now + timedelta(seconds=budget + offset)))
+    action = bootstrap.continuation_prepare if phase == "prepare" else bootstrap.continuation_complete
+    if offset < 0:
+        with pytest.raises(bootstrap.ReleaseError, match="maintenance_window_budget_insufficient"):
+            action(az, None, plan, "42", "1", "", "")
+    else:
+        with pytest.raises(CloudReadReached):
+            action(az, None, plan, "42", "1", "", "")
+
+
 @pytest.mark.parametrize(("phase", "budget"), (("prepare", 135 * 60), ("complete", 85 * 60)))
 def test_recovery_requires_full_job_window_before_cloud_reads(bootstrap_module, monkeypatch, phase, budget):
     from datetime import datetime, timedelta, timezone
@@ -898,6 +940,31 @@ def test_original_release_evidence_is_pinned_to_the_single_failed_attempt(
     else:
         with pytest.raises(gate.ReleaseError, match=error):
             bootstrap.original_release_evidence(None, checkpoint)
+
+
+def test_failed_recovery_jobs_require_exact_github_api_names(bootstrap_module):
+    bootstrap = bootstrap_module
+    candidate = {
+        "name": "aca-test / Verify first Release candidate",
+        "run_attempt": 1,
+        "conclusion": "success",
+    }
+    recovery = {
+        "name": "aca-test / Verify evidence and recover the ACA deployment",
+        "run_attempt": 1,
+        "conclusion": "failure",
+    }
+    assert bootstrap.verify_failed_recovery_jobs([candidate, recovery]) == (candidate, recovery)
+
+    for jobs, error in (
+        ([candidate | {"name": "Verify first Release candidate"}, recovery],
+         "bootstrap_continuation_original_jobs_mismatch"),
+        ([candidate, recovery | {"name": "Verify evidence and recover the ACA deployment"}],
+         "bootstrap_continuation_original_jobs_mismatch"),
+        ([candidate, recovery, recovery.copy()], "bootstrap_continuation_original_jobs_incomplete"),
+    ):
+        with pytest.raises(bootstrap.ReleaseError, match=error):
+            bootstrap.verify_failed_recovery_jobs(jobs)
 
 
 @pytest.mark.parametrize("changed", (
