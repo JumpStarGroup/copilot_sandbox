@@ -355,6 +355,16 @@ Window: <获准的UTC起点> to <获准的UTC截止>
 
 核对原 v0.1.7 GitHub Actions 运行时，两个 reusable-workflow job 名必须精确包含 caller 前缀 `aca-test /`；API 返回名称或任务数量不匹配即停止，不使用模糊匹配。
 
+### `v0.1.10/verify` 一次性收尾（r16.2，待批准）
+
+v0.1.10 run `51009766448/1` 已执行唯一 reopen（`job-sandbox-first-migration-rp1dmvj`，回执 `opened/gate=open`）并更新四个 App，但最终核验与 web 按需缩容到零副本发生竞态，停在 `verify` 检查点，未写成功水位。收尾通过新的正式递增 Release 的唯一标记进入，不重跑 v0.1.10：
+
+```text
+Closeout: v0.1.10/51009766448/1
+```
+
+收尾只读核对原 v0.1.3/v0.1.7/v0.1.10 运行与 Release、续接 artifact `17526901717`、完整迁移 Job 历史（含 `h21ig94` inspect 与 `rp1dmvj` reopen 及其回执）、检查点必须恰为 `verify` 且无 `release-checkpoint`，并轮询四个 App 就绪（允许 web 从零副本唤醒）及首页/API/数据库探测；不启动 Job、不改 App 或数据库。全部通过后仅写一次 web 标签：续接检查点 `verified` 与 v0.1.10 run 的 `closed` 水位，内容与原 run 本应写入的完全相同。任一状态不符、未知或窗口不足均停止，不改写检查点。续接最终核验同样改为有界轮询。
+
 **改期和失败**：不使用 Actions 的 Re-run。前次运行已终止且通过 Actions 阶段记录、现场和审计证据证明未尝试写恢复检查点、未启动新 Job、未写 Azure/数据库时，保留原记录，确认新窗口后用同一 `C` 发布下一个未占用的正式 Tag 并重新审批；不改 `B` 或 Azure 信任。若写入已发出、存在恢复水位或结果无法排除，停止并对账，不删 tag、不盲重跑、不 `stamp`、不降级数据库或启动不兼容旧镜像。
 
 ARM 可能对没有 Secret 的应用返回 `configuration.secrets: null`，也可能对无附加端口的 ingress 返回 `additionalPortMappings: null`；检查将其分别视为无 Secret、无附加端口，不放宽迁移 Job、keepalive Secret 或附加外网端口限制。若摘要显示 `阶段/异常类别`，按该阶段对账，不提交原始 Azure 响应、凭据或异常详情。

@@ -50,6 +50,28 @@ FAILED_EXECUTIONS = {
     "upgrade": "job-sandbox-first-migration-6mlivhs",
 }
 FAILED_API_REVISION = "ca-sandbox-api--r50244236678-a1"
+# One-time closeout of v0.1.10: reopen succeeded but final app verification failed at stage "verify".
+CLOSEOUT_TAG = "v0.1.10"
+CLOSEOUT_SHA = "ef41861eee487f4ef274535cf5e8d46cf6626f96"
+CLOSEOUT_RELEASE_ID = "492470586"
+CLOSEOUT_RUN = "51009766448"
+CLOSEOUT_ATTEMPT = "1"
+CLOSEOUT_TRUSTED_SHA = "d921d53040e90f503c9307888eff099fcb3d427e"
+CLOSEOUT_ARTIFACT_ID = "17526901717"
+CLOSEOUT_ARTIFACT_DIGEST = "sha256:357a14573e00b92897237105e563795f49c59de49a6629880e2b2c78b4c9d46d"
+CLOSEOUT_REOPEN_EXECUTION = "job-sandbox-first-migration-rp1dmvj"
+CLOSEOUT_JOBS = {
+    "aca-test / Verify first Release candidate": "success",
+    "aca-test / Verify the failed recovery and continue the ACA deployment": "failure",
+    "aca-test / Verify evidence and recover the ACA deployment": "skipped",
+}
+CLOSEOUT_STEPS = {
+    "Validate incident evidence and inspect with the failed run owner": "success",
+    "Save one-time continuation evidence": "success",
+    "Revalidate evidence and continue recovery": "failure",
+}
+CLOSEOUT_BUDGET_SECONDS = 45 * 60
+APP_READY_SECONDS = 480
 SHELL_COMMAND = ["python", "-c", "import time; time.sleep(3600)"]
 AZURE_SETTINGS = (
     "AZURE_AUTH_MODE", "AZURE_SUBSCRIPTION_ID", "AZURE_RESOURCE_GROUP", "AZURE_SANDBOX_GROUP",
@@ -1345,11 +1367,7 @@ def continuation_complete(az, selected, plan, run, attempt, candidate_dir, origi
     execution_ids = (*execution_ids, reopen_execution)
     record("verify")
     boundary()
-    if not all(az.ready(name, desired[name], run=run) is not None
-               for name in ("worker", "keepalive", "web")):
-        raise ReleaseError("bootstrap_continuation_application_verification_failed")
-    if az.ready("api", api_image, revision_name=evidence["api_revision"]) is None:
-        raise ReleaseError("bootstrap_continuation_api_verification_failed")
+    verify_continuation_apps(az, desired, run, api_image, evidence["api_revision"])
     az.assert_keepalive_config()
     az.probes()
     boundary(0)
@@ -1357,6 +1375,179 @@ def continuation_complete(az, selected, plan, run, attempt, candidate_dir, origi
     az.finish_continuation(original, recovery, checkpoint, replace(checkpoint, stage="verified"), daily)
     summary("- One-time continuation verified. The original bootstrap and v0.1.7 recovery checkpoints remain unchanged; "
             "the new release watermark was written only after gate reopen and application verification.")
+
+
+def verify_continuation_apps(az, desired, run, api_image, api_revision):
+    # Web scales to zero; ready() probes /healthz to wake it, so poll instead of a single check.
+    for name in ("worker", "keepalive", "web"):
+        release.poll(lambda name=name: az.ready(name, desired[name], run=run),
+                     APP_READY_SECONDS, "bootstrap_continuation_application_verification_failed")
+    release.poll(lambda: az.ready("api", api_image, revision_name=api_revision),
+                 APP_READY_SECONDS, "bootstrap_continuation_api_verification_failed")
+
+
+def closeout_candidate():
+    return release.Candidate(CLOSEOUT_TAG, CLOSEOUT_SHA, CLOSEOUT_RELEASE_ID)
+
+
+def closeout_release_evidence():
+    run_path = f"/actions/runs/{CLOSEOUT_RUN}"
+    current_run = release.github(run_path)
+    if str(current_run.get("run_attempt")) != CLOSEOUT_ATTEMPT:
+        raise ReleaseError("bootstrap_closeout_attempt_history_changed")
+    for record in (release.github(f"{run_path}/attempts/{CLOSEOUT_ATTEMPT}"), current_run):
+        workflows = record.get("referenced_workflows", [])
+        if (str(record.get("id")) != CLOSEOUT_RUN or str(record.get("run_attempt")) != CLOSEOUT_ATTEMPT
+                or record.get("event") != "release" or record.get("status") != "completed"
+                or record.get("conclusion") != "failure" or record.get("head_sha") != CLOSEOUT_SHA
+                or len(workflows) != 1):
+            raise ReleaseError("bootstrap_closeout_run_mismatch")
+        path, _, ref = workflows[0].get("path", "").partition("@")
+        if (path.casefold() != WORKFLOW.casefold() or workflows[0].get("sha") != CLOSEOUT_TRUSTED_SHA
+                or (ref or workflows[0].get("ref")) != CLOSEOUT_TRUSTED_SHA):
+            raise ReleaseError("bootstrap_closeout_workflow_mismatch")
+    jobs_response = release.github(f"{run_path}/attempts/{CLOSEOUT_ATTEMPT}/jobs?per_page=100")
+    jobs = jobs_response.get("jobs")
+    if (jobs_response.get("total_count") != len(CLOSEOUT_JOBS) or not isinstance(jobs, list)
+            or {item.get("name"): item.get("conclusion") for item in jobs if isinstance(item, dict)}
+            != CLOSEOUT_JOBS
+            or any(item.get("status") != "completed" or str(item.get("run_attempt")) != CLOSEOUT_ATTEMPT
+                   for item in jobs)):
+        raise ReleaseError("bootstrap_closeout_jobs_mismatch")
+    failed_job = next(item for item in jobs if item.get("conclusion") == "failure")
+    steps = failed_job.get("steps")
+    results = {item.get("name"): item.get("conclusion") for item in steps if isinstance(item, dict)} \
+        if isinstance(steps, list) else {}
+    if any(results.get(name) != value for name, value in CLOSEOUT_STEPS.items()):
+        raise ReleaseError("bootstrap_closeout_steps_mismatch")
+
+    record = release.github(f"/releases/tags/{quote(CLOSEOUT_TAG, safe='')}")
+    if (str(record.get("id")) != CLOSEOUT_RELEASE_ID or record.get("tag_name") != CLOSEOUT_TAG
+            or record.get("draft") is not False or record.get("prerelease") is not False
+            or record.get("immutable") is not True or not record.get("published_at")):
+        raise ReleaseError("bootstrap_closeout_release_mismatch")
+    ref = release.github(f"/git/ref/tags/{quote(CLOSEOUT_TAG, safe='')}")["object"]
+    for _ in range(8):
+        if ref["type"] != "tag":
+            break
+        if not release.SHA.fullmatch(ref["sha"]):
+            raise ReleaseError("bootstrap_closeout_tag_invalid")
+        ref = release.github(f"/git/tags/{ref['sha']}")["object"]
+    if ref.get("type") != "commit" or ref.get("sha") != CLOSEOUT_SHA:
+        raise ReleaseError("bootstrap_closeout_tag_mismatch")
+    body = record.get("body") or ""
+    plan = cutover(body)
+    section = re.search(r"^## Migration and downtime[ \t]*\r?$\n(.*?)(?=^## |\Z)", body, re.M | re.S)
+    if (section is None or (plan.mode, plan.source, plan.target) != ("maintenance", SOURCE, TARGET)
+            or re.findall(r"^Continuation: ([^\r\n]*)\r?$", body, re.M)
+            != [f"v0.1.7/{FAILED_RUN}/{FAILED_ATTEMPT}"]):
+        raise ReleaseError("bootstrap_closeout_release_notes_mismatch")
+    return plan
+
+
+def closeout_manifest(az, deployed_plan, old_document):
+    listing = release.github(
+        f"/actions/runs/{CLOSEOUT_RUN}/artifacts?name=aca-bootstrap-continuation-{CLOSEOUT_ATTEMPT}")["artifacts"]
+    if (len(listing) != 1 or str(listing[0].get("id")) != CLOSEOUT_ARTIFACT_ID
+            or listing[0].get("expired") is not False or listing[0].get("digest") != CLOSEOUT_ARTIFACT_DIGEST):
+        raise ReleaseError("bootstrap_closeout_artifact_mismatch")
+    document = release.download_document(
+        CLOSEOUT_RUN, f"aca-bootstrap-continuation-{CLOSEOUT_ATTEMPT}", CONTINUATION_MANIFEST,
+        expected_digest=CLOSEOUT_ARTIFACT_DIGEST, expected_id=CLOSEOUT_ARTIFACT_ID)
+    original = document.get("original") if isinstance(document, dict) else None
+    if (not isinstance(original, dict) or document.get("protocol") != 1
+            or document.get("candidate") != asdict(closeout_candidate())
+            or document.get("run") != CLOSEOUT_RUN or document.get("attempt") != CLOSEOUT_ATTEMPT
+            or document.get("notes") != deployed_plan.notes_hash
+            or document.get("target") != target_fingerprint(az.target, az.identity)
+            or document.get("digests") != old_document["digests"]
+            or original.get("run") != FAILED_RUN or original.get("attempt") != FAILED_ATTEMPT
+            or original.get("api_revision") != FAILED_API_REVISION
+            or original.get("inspect_execution", "").lower()
+            != f"{az.job}/executions/{CONTINUATION_INSPECT_EXECUTION}".lower()):
+        raise ReleaseError("bootstrap_closeout_manifest_mismatch")
+    return document
+
+
+def verify_closeout_reopen(az, backend):
+    execution_id = f"{az.job}/executions/{CLOSEOUT_REOPEN_EXECUTION}"
+    response = az.arm(execution_id)
+    if response.get("id", "").lower() != execution_id.lower():
+        raise ReleaseError("bootstrap_closeout_reopen_identity_mismatch")
+    props = response["properties"]
+    container = release.single(props["template"])
+    correlation = f"{FAILED_RUN}-{FAILED_ATTEMPT}-reopen"
+    if (props.get("status") != "Succeeded" or container.get("name") != "migration"
+            or container.get("image") != backend
+            or container.get("command") != ["python", "-m", "backend.cloud_release"]
+            or container.get("args") != ["reopen", correlation, FAILED_CANDIDATE_SHA, TARGET]
+            or container.get("env") != [
+                {"name": "DATABASE_URL", "secretRef": release.MIGRATION_SECRET},
+                {"name": "DATABASE_TLS_REQUIRED", "value": "true"},
+                {"name": "MYSQL_HOST", "value": az.target["mysql_host"]},
+            ] or execution_resources(container.get("resources")) != az.job_template().get("resources")):
+        raise ReleaseError("bootstrap_closeout_reopen_mismatch")
+    interval = _job_interval(props.get("startTime"), props.get("endTime"))
+    receipt = az.job_result(CLOSEOUT_REOPEN_EXECUTION, correlation, "reopen", interval=interval)
+    if receipt != {"action": "reopen", "correlation": correlation, "source": TARGET,
+                   "target": TARGET, "result": "opened", "gate": "open"}:
+        raise ReleaseError("bootstrap_closeout_reopen_not_confirmed")
+    return execution_id
+
+
+def closeout(az, selected, plan, run, attempt):
+    """Finish v0.1.10 without replaying writes: verify the exact failed state, then record success once."""
+    plan.check_window(CLOSEOUT_BUDGET_SECONDS)
+    if selected.version <= closeout_candidate().version or attempt != "1":
+        raise ReleaseError("bootstrap_closeout_candidate_mismatch")
+    original = az.bootstrap_checkpoint()
+    if original is None:
+        raise ReleaseError("bootstrap_original_checkpoint_missing")
+    original_run, original_plan = original_release_evidence(az, original)
+    _, old_document = original_artifact(az, original, original_plan)
+    old_selected, _, _, _ = failed_recovery_release()
+    recovery = az.recovery_checkpoint()
+    if recovery != release.Checkpoint("update-api", old_selected, FAILED_RUN, FAILED_ATTEMPT, FAILED_ATTEMPT,
+                                      manifest_digest=FAILED_ARTIFACT_DIGEST):
+        raise ReleaseError("bootstrap_closeout_recovery_checkpoint_mismatch")
+    deployed_plan = closeout_release_evidence()
+    closeout_manifest(az, deployed_plan, old_document)
+    expected = ContinuationCheckpoint(
+        "verify", closeout_candidate(), CLOSEOUT_RUN, CLOSEOUT_ATTEMPT,
+        CLOSEOUT_ARTIFACT_DIGEST.removeprefix("sha256:"),
+        hashlib.sha256(recovery.encode().encode()).hexdigest())
+    if az.continuation_checkpoint() != expected or release.KEY in az.tags():
+        raise ReleaseError("bootstrap_closeout_state_mismatch")
+
+    backend = release.image_ref(az.registry_host, "api", old_document["digests"]["backend"])
+    failed_ids = tuple(f"{az.job}/executions/{name}" for name in FAILED_EXECUTIONS.values())
+    inspect_id = f"{az.job}/executions/{CONTINUATION_INSPECT_EXECUTION}"
+    reopen_id = f"{az.job}/executions/{CLOSEOUT_REOPEN_EXECUTION}"
+    original_execution, cutoff = verify_original_preflight(
+        az, original_run, old_document, additional_expected=(*failed_ids, inspect_id, reopen_id))
+    execution_ids = (original_execution, *failed_ids, inspect_id, reopen_id)
+
+    def history():
+        assert_continuation_history(az, execution_ids, cutoff,
+                                    inspect_execution=inspect_id, reopen_execution=reopen_id)
+
+    history()
+    verify_closeout_reopen(az, backend)
+    desired = {name: release.image_ref(az.registry_host, name, old_document["digests"][
+        "web" if name == "web" else "backend"]) for name in release.APPS}
+    verify_continuation_apps(az, desired, CLOSEOUT_RUN, backend, FAILED_API_REVISION)
+    az.assert_keepalive_config()
+    az.probes()
+
+    check_recovery_authorization(selected, plan, 0)
+    if (az.bootstrap_checkpoint() != original or az.recovery_checkpoint() != recovery
+            or az.continuation_checkpoint() != expected or release.KEY in az.tags()):
+        raise ReleaseError("bootstrap_closeout_state_changed")
+    history()
+    daily = release.Checkpoint("closed", closeout_candidate(), CLOSEOUT_RUN, CLOSEOUT_ATTEMPT, CLOSEOUT_ATTEMPT)
+    az.finish_continuation(original, recovery, expected, replace(expected, stage="verified"), daily)
+    summary(f"- v0.1.10 closeout verified by run `{run}`. No Job, App or schema write was made; only the "
+            "continuation checkpoint and release watermark that run 51009766448 would have written were recorded.")
 
 
 def recovery_complete(az, selected, plan, run, attempt, candidate_dir, original_dir):
@@ -1488,12 +1679,21 @@ def check_candidate():
     section = re.search(r"^## Migration and downtime[ \t]*\r?$\n(.*?)(?=^## |\Z)", notes, re.M | re.S)
     recovery_markers = re.findall(r"^Recovery: ([^\r\n]*)\r?$", notes, re.M)
     continuation_markers = re.findall(r"^Continuation: ([^\r\n]*)\r?$", notes, re.M)
+    closeout_markers = re.findall(r"^Closeout: ([^\r\n]*)\r?$", notes, re.M)
     if (section is None or (plan.mode, plan.source, plan.target) != ("maintenance", SOURCE, TARGET)
             or plan.window is None):
         raise ReleaseError("not_the_approved_bootstrap_release")
     body = section[1]
     recovery_section = re.findall(r"^Recovery: ([^\r\n]*)\r?$", body, re.M)
     continuation_section = re.findall(r"^Continuation: ([^\r\n]*)\r?$", body, re.M)
+    closeout_section = re.findall(r"^Closeout: ([^\r\n]*)\r?$", body, re.M)
+    expected_closeout = f"{CLOSEOUT_TAG}/{CLOSEOUT_RUN}/{CLOSEOUT_ATTEMPT}"
+    if (closeout_markers == [expected_closeout] and closeout_section == [expected_closeout]
+            and not recovery_markers and not continuation_markers
+            and selected.version > closeout_candidate().version):
+        return selected, plan, "closeout"
+    if closeout_markers:
+        raise ReleaseError("not_the_approved_bootstrap_release")
     if (recovery_markers == [FIRST_TAG] and recovery_section == [FIRST_TAG]
             and not continuation_markers
             and selected.version > release.Candidate(FIRST_TAG, ORIGINAL_SHA, "1").version):
@@ -1517,7 +1717,7 @@ def check_recovery_authorization(selected, plan, minimum_seconds=0):
     run, attempt = run_identity()
     if attempt != "1":
         raise ReleaseError("bootstrap_recovery_rerun_not_allowed")
-    if (mode not in {"recovery", "continuation"} or current != selected or current_plan != plan
+    if (mode not in {"recovery", "continuation", "closeout"} or current != selected or current_plan != plan
             or selected.sha != os.environ["APPROVAL_CANDIDATE_SHA"]
             or plan.notes_hash != os.environ["APPROVAL_NOTES_HASH"]):
         raise ReleaseError("approved_candidate_mismatch")
@@ -1610,7 +1810,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=("candidate", "prepare", "seal", "complete",
                                             "recovery-prepare", "recovery-complete",
-                                            "continuation-prepare", "continuation-complete"))
+                                            "continuation-prepare", "continuation-complete", "closeout"))
     parser.add_argument("--candidate-dir", default="candidate")
     parser.add_argument("--original-dir", default="original-candidate")
     args = parser.parse_args()
@@ -1621,7 +1821,7 @@ def main():
         selected, plan, mode = check_candidate()
         run, attempt = run_identity()
         if args.command in {"candidate", "recovery-prepare", "recovery-complete",
-                            "continuation-prepare", "continuation-complete"} and attempt != "1":
+                            "continuation-prepare", "continuation-complete", "closeout"} and attempt != "1":
             raise ReleaseError("bootstrap_recovery_rerun_not_allowed")
         if args.command == "candidate":
             start, end = plan.window
@@ -1636,10 +1836,12 @@ def main():
                 or plan.notes_hash != os.environ["APPROVAL_NOTES_HASH"]):
             raise ReleaseError("approved_candidate_mismatch")
         if (args.command in {"recovery-prepare", "recovery-complete"} and mode != "recovery"
-                or args.command in {"continuation-prepare", "continuation-complete"} and mode != "continuation"):
+                or args.command in {"continuation-prepare", "continuation-complete"} and mode != "continuation"
+                or (args.command == "closeout") != (mode == "closeout")):
             raise ReleaseError("bootstrap_recovery_mode_mismatch")
         environment = (COMPLETE_ENVIRONMENT if args.command in {
-            "complete", "recovery-prepare", "recovery-complete", "continuation-prepare", "continuation-complete"}
+            "complete", "recovery-prepare", "recovery-complete", "continuation-prepare", "continuation-complete",
+            "closeout"}
                        else release.ENVIRONMENT)
         phase = "target_config"
         target = release.release_target_from_environment()
@@ -1667,6 +1869,10 @@ def main():
         if args.command == "continuation-complete":
             phase = "continuation_complete"
             continuation_complete(az, selected, plan, run, attempt, args.candidate_dir, args.original_dir)
+            return
+        if args.command == "closeout":
+            phase = "closeout"
+            closeout(az, selected, plan, run, attempt)
             return
 
         checkpoint = az.bootstrap_checkpoint()

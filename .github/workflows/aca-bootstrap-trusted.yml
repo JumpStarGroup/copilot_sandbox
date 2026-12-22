@@ -303,3 +303,50 @@ jobs:
           ACA_RELEASE_MYSQL_HOST: ${{ secrets.ACA_RELEASE_MYSQL_HOST }}
           ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID: ${{ secrets.ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID }}
         run: python3 trusted/scripts/azure/aca_bootstrap.py continuation-complete --original-dir original-candidate
+
+  closeout:
+    name: Verify the reopened v0.1.10 deployment and record its completion
+    needs: candidate
+    if: needs.candidate.outputs.mode == 'closeout'
+    environment: aca-test-bootstrap
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      deployments: read
+      id-token: write
+    env:
+      AZURE_EXTENSION_USE_DYNAMIC_INSTALL: 'no'
+      AZURE_CORE_COLLECT_TELEMETRY: 'false'
+      AZURE_CORE_ONLY_SHOW_ERRORS: 'true'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: JumpStarGroup/copilot_sandbox
+          ref: ${{ needs.candidate.outputs.trusted }}
+          path: trusted
+          persist-credentials: false
+      - name: Verify the exact failed state and record completion once
+        timeout-minutes: 50
+        env:
+          AZURE_CONFIG_DIR: ${{ runner.temp }}/aca-closeout-azure
+          GH_TOKEN: ${{ github.token }}
+          APPROVAL_CANDIDATE_SHA: ${{ needs.candidate.outputs.commit }}
+          APPROVAL_NOTES_HASH: ${{ needs.candidate.outputs.notes }}
+          TRUSTED_WORKFLOW_SHA: ${{ needs.candidate.outputs.trusted }}
+          ACA_RELEASE_GITHUB_ENVIRONMENT_ID: ${{ vars.ACA_RELEASE_GITHUB_ENVIRONMENT_ID }}
+          ACA_RELEASE_AZURE_CLIENT_ID: ${{ secrets.ACA_RELEASE_AZURE_CLIENT_ID }}
+          ACA_RELEASE_AZURE_TENANT_ID: ${{ secrets.ACA_RELEASE_AZURE_TENANT_ID }}
+          ACA_RELEASE_OIDC_SUBJECT: ${{ secrets.ACA_RELEASE_OIDC_SUBJECT }}
+          ACA_RELEASE_ACA_ENVIRONMENT_ID: ${{ secrets.ACA_RELEASE_ACA_ENVIRONMENT_ID }}
+          ACA_RELEASE_REGISTRY_ID: ${{ secrets.ACA_RELEASE_REGISTRY_ID }}
+          ACA_RELEASE_MIGRATION_JOB_ID: ${{ secrets.ACA_RELEASE_MIGRATION_JOB_ID }}
+          ACA_RELEASE_LOG_WORKSPACE_ID: ${{ secrets.ACA_RELEASE_LOG_WORKSPACE_ID }}
+          ACA_RELEASE_API_ID: ${{ secrets.ACA_RELEASE_API_ID }}
+          ACA_RELEASE_WORKER_ID: ${{ secrets.ACA_RELEASE_WORKER_ID }}
+          ACA_RELEASE_KEEPALIVE_ID: ${{ secrets.ACA_RELEASE_KEEPALIVE_ID }}
+          ACA_RELEASE_WEB_ID: ${{ secrets.ACA_RELEASE_WEB_ID }}
+          ACA_RELEASE_MYSQL_HOST: ${{ secrets.ACA_RELEASE_MYSQL_HOST }}
+          ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID: ${{ secrets.ACA_BOOTSTRAP_KEEPALIVE_IDENTITY_ID }}
+        run: python3 trusted/scripts/azure/aca_bootstrap.py closeout
