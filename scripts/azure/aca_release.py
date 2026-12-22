@@ -603,7 +603,7 @@ class Azure:
                  "| where Log startswith 'ACA_RELEASE ' | project Message=Log | take 2")
         url = f"{LOGS}/v1/workspaces/{self.target['log_workspace']}/query"
         status, _, data = exchange(url, token=self.token(LOGS_AUDIENCE), method="POST",
-                                   codes=(200, 403), payload={"query": query})
+                                   codes=(200, 403), payload={"query": query}, retry_safe=True)
         if status == 403:
             raise ReleaseError("migration_log_workspace_access_denied")
         body = json.loads(data)

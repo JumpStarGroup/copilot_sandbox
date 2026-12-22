@@ -39,6 +39,7 @@ FAILED_RUN = "50244236678"
 FAILED_ATTEMPT = "1"
 FAILED_CANDIDATE_SHA = "213b5986b6fa598911130dfea4b29b642e903db8"
 FAILED_TRUSTED_SHA = "f5b1a3429a5a9d4049471d213d351283f378a577"
+CONTINUATION_INSPECT_EXECUTION = "job-sandbox-first-migration-h21ig94"
 FAILED_CANDIDATE_JOB = "aca-test / Verify first Release candidate"
 FAILED_RECOVERY_JOB = "aca-test / Verify evidence and recover the ACA deployment"
 FAILED_ARTIFACT_ID = "17204141839"
@@ -1184,11 +1185,8 @@ def read_continuation_manifest(az, original, selected, *, run, attempt, notes_ha
 
 def verify_continuation_inspect(az, document, evidence):
     execution_id = document["original"]["inspect_execution"]
-    if not isinstance(execution_id, str):
-        raise ReleaseError("bootstrap_continuation_inspect_identity_mismatch")
-    expected_id = f"{az.job}/executions/{execution_id.rsplit('/', 1)[-1]}"
-    if (execution_id.lower() != expected_id.lower()
-            or execution_id.rsplit("/", 1)[-1] in FAILED_EXECUTIONS.values()):
+    expected_id = f"{az.job}/executions/{CONTINUATION_INSPECT_EXECUTION}"
+    if not isinstance(execution_id, str) or execution_id.lower() != expected_id.lower():
         raise ReleaseError("bootstrap_continuation_inspect_identity_mismatch")
     az.assert_execution_history(
         (evidence["original_execution"], *evidence["failed_executions"], execution_id),
@@ -1199,14 +1197,15 @@ def verify_continuation_inspect(az, document, evidence):
     props = response["properties"]
     container = release.single(props["template"])
     correlation = f"{FAILED_RUN}-{FAILED_ATTEMPT}-inspect"
-    if (props.get("status") != "Succeeded" or container.get("image") != evidence["backend"]
+    if (props.get("status") != "Succeeded" or container.get("name") != "migration"
+            or container.get("image") != evidence["backend"]
             or container.get("command") != ["python", "-m", "backend.cloud_release"]
             or container.get("args") != ["inspect", correlation, FAILED_CANDIDATE_SHA]
             or container.get("env") != [
                 {"name": "DATABASE_URL", "secretRef": release.MIGRATION_SECRET},
                 {"name": "DATABASE_TLS_REQUIRED", "value": "true"},
                 {"name": "MYSQL_HOST", "value": az.target["mysql_host"]},
-            ]):
+            ] or execution_resources(container.get("resources")) != az.job_template().get("resources")):
         raise ReleaseError("bootstrap_continuation_inspect_mismatch")
     interval = _job_interval(props.get("startTime"), props.get("endTime"))
     receipt = az.job_result(execution_id.rsplit("/", 1)[-1], correlation, "inspect", interval=interval)
@@ -1218,8 +1217,10 @@ def verify_continuation_inspect(az, document, evidence):
 
 def continuation_prepare(az, selected, plan, run, attempt, candidate_dir, original_dir):
     plan.check_window(CONTINUATION_PREPARE_BUDGET_SECONDS)
+    inspect_execution = f"{az.job}/executions/{CONTINUATION_INSPECT_EXECUTION}"
     evidence = continuation_source_evidence(
-        az, selected, plan, run, attempt, candidate_dir, original_dir)
+        az, selected, plan, run, attempt, candidate_dir, original_dir,
+        expected_inspect_execution=inspect_execution)
     original = evidence["original"]
     recovery = az.recovery_checkpoint()
     check_recovery_authorization(selected, plan, CONTINUATION_COMPLETE_BUDGET_SECONDS)
@@ -1227,24 +1228,16 @@ def continuation_prepare(az, selected, plan, run, attempt, candidate_dir, origin
             or az.continuation_checkpoint() is not None or release.KEY in az.tags()):
         raise ReleaseError("bootstrap_continuation_checkpoint_changed")
     assert_continuation_history(
-        az, (evidence["original_execution"], *evidence["failed_executions"]),
-        evidence["history_cutoff"])
-    execution_id, receipt = az.migration_execution(
-        evidence["backend"], "inspect", f"{FAILED_RUN}-{FAILED_ATTEMPT}-inspect",
-        FAILED_CANDIDATE_SHA, expected_executions=(
-            evidence["original_execution"], *evidence["failed_executions"]),
-        allow_terminal_before=evidence["history_cutoff"])
-    expected_receipt = {"action": "inspect", "correlation": f"{FAILED_RUN}-{FAILED_ATTEMPT}-inspect",
-                        "source": TARGET, "target": TARGET, "result": "schema_current", "gate": "fenced"}
-    if receipt != expected_receipt:
-        raise ReleaseError("bootstrap_continuation_inspect_not_safe")
-    evidence["inspect_execution"] = execution_id
-    document = continuation_manifest(az, selected, plan, run, attempt, evidence, execution_id)
+        az, (evidence["original_execution"], *evidence["failed_executions"], inspect_execution),
+        evidence["history_cutoff"], inspect_execution=inspect_execution)
+    evidence["inspect_execution"] = inspect_execution
+    document = continuation_manifest(az, selected, plan, run, attempt, evidence, inspect_execution)
+    verify_continuation_inspect(az, document, evidence)
     Path(CONTINUATION_MANIFEST).write_text(
         json.dumps(document, sort_keys=True, separators=(",", ":")), encoding="utf-8")
-    output("GITHUB_OUTPUT", f"inspect_execution={execution_id}\n")
-    summary("- Read-only continuation inspect matched the fixed v0.1.7 owner and target schema. "
-            "No migration or application write was started.")
+    output("GITHUB_OUTPUT", f"inspect_execution={inspect_execution}\n")
+    summary("- Reused the previously completed, verified read-only inspect for the fixed v0.1.7 owner. "
+            "No migration, Job start, or application write was started.")
 
 
 def continuation_complete(az, selected, plan, run, attempt, candidate_dir, original_dir):
