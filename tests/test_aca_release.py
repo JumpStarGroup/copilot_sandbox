@@ -58,6 +58,115 @@ def configure_release_environment(monkeypatch, target):
         monkeypatch.setenv(key, str(value))
 
 
+@pytest.mark.parametrize(("url", "method", "retry_safe", "payload"), (
+    ("https://management.azure.com/subscriptions/example", "GET", False, None),
+    ("https://api.loganalytics.azure.com/v1/workspaces/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/query",
+     "POST", True, {"query": "print 1"}),
+))
+def test_exchange_retries_only_idempotent_read_requests(
+        release_modules, monkeypatch, url, method, retry_safe, payload):
+    from urllib.error import URLError
+
+    _, gate = release_modules
+    calls = []
+
+    class Response:
+        status = 200
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, limit):
+            return b"{}"
+
+    class Opener:
+        def open(self, request, timeout):
+            calls.append((request, timeout))
+            if len(calls) == 1:
+                raise URLError("temporary network failure")
+            return Response()
+
+    monkeypatch.setattr(gate, "build_opener", lambda *_args: Opener())
+    monkeypatch.setattr(gate.time, "sleep", lambda _seconds: None)
+
+    status, _, body = gate.exchange(
+        url, method=method, payload=payload, retry_safe=retry_safe
+    )
+
+    assert status == 200 and body == b"{}"
+    assert len(calls) == 2
+
+
+def test_exchange_never_retries_job_start_after_unknown_outcome(release_modules, monkeypatch):
+    from urllib.error import URLError
+
+    _, gate = release_modules
+    calls = []
+
+    class Opener:
+        def open(self, request, timeout):
+            calls.append(request)
+            raise URLError("temporary network failure")
+
+    monkeypatch.setattr(gate, "build_opener", lambda *_args: Opener())
+    monkeypatch.setattr(gate.time, "sleep", lambda _seconds: pytest.fail("unsafe retry"))
+
+    with pytest.raises(
+            gate.ReleaseError,
+            match="^request_outcome_unknown:POST:arm:URLError:attempts=1$"):
+        gate.exchange(
+            "https://management.azure.com/subscriptions/example/jobs/job/start",
+            method="POST",
+            payload={},
+        )
+
+    assert len(calls) == 1
+
+
+def test_exchange_reports_endpoint_class_for_truncated_read_without_resource_path(
+        release_modules, monkeypatch):
+    from http.client import IncompleteRead
+
+    _, gate = release_modules
+
+    class Opener:
+        def open(self, request, timeout):
+            raise IncompleteRead(b"partial")
+
+    monkeypatch.setattr(gate, "build_opener", lambda *_args: Opener())
+    monkeypatch.setattr(gate.time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(gate.ReleaseError) as error:
+        gate.exchange(
+            "https://api.loganalytics.azure.com/v1/workspaces/"
+            "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/query",
+            method="POST", payload={"query": "print 1"}, retry_safe=True,
+        )
+
+    assert str(error.value) == "request_outcome_unknown:POST:logs:IncompleteRead:attempts=2"
+    assert "aaaaaaaa" not in str(error.value)
+
+
+def test_exchange_rejects_retry_permission_for_mutating_requests(release_modules, monkeypatch):
+    _, gate = release_modules
+    monkeypatch.setattr(
+        gate, "build_opener",
+        lambda *_args: pytest.fail("request must be rejected before network access"),
+    )
+
+    with pytest.raises(gate.ReleaseError, match="^unsafe_retry_scope$"):
+        gate.exchange(
+            "https://management.azure.com/subscriptions/example/jobs/job/start",
+            method="POST",
+            payload={},
+            retry_safe=True,
+        )
+
+
 @pytest.mark.parametrize(("caller_file", "trusted_file", "job", "extra", "mapping_count"), (
     ("aca-release.yml.example", "aca-release-trusted.yml", "publish", (), 3),
     ("aca-release-bootstrap.yml.example", "aca-bootstrap-trusted.yml", "recovery",
@@ -529,6 +638,114 @@ def test_continuation_prepare_stops_before_job_when_old_correlation_exists(
     assert authorization_budgets == [25 * 60]
 
 
+def test_continuation_prepare_reuses_the_fixed_inspect_without_starting_a_job(
+        bootstrap_module, monkeypatch, tmp_path):
+    bootstrap = bootstrap_module
+    az = bootstrap.BootstrapAzure.__new__(bootstrap.BootstrapAzure)
+    az.job = "/jobs/job-sandbox-first-migration"
+    inspect_id = f"{az.job}/executions/{bootstrap.CONTINUATION_INSPECT_EXECUTION}"
+    original_id = f"{az.job}/executions/original"
+    failed_ids = tuple(f"{az.job}/executions/{name}" for name in bootstrap.FAILED_EXECUTIONS.values())
+    correlation = f"{bootstrap.FAILED_RUN}-{bootstrap.FAILED_ATTEMPT}-inspect"
+    records = {}
+    for execution_id, args in (
+        (original_id, ["preflight", "original"]),
+        *((execution_id, ["failed", "legacy"]) for execution_id in failed_ids),
+        (inspect_id, ["inspect", correlation, bootstrap.FAILED_CANDIDATE_SHA]),
+    ):
+        records[execution_id] = {"id": execution_id, "properties": {
+            "template": {"containers": [{"command": ["python"], "args": args}]},
+        }}
+    az.arm = lambda path: (
+        {"value": list(records.values())} if path == az.job + "/executions" else records[path])
+    az.assert_execution_history = lambda *args, **kwargs: None
+    az.bootstrap_checkpoint = lambda: "original"
+    az.recovery_checkpoint = lambda: "recovery"
+    az.continuation_checkpoint = lambda: None
+    az.tags = lambda: {}
+    az.migration_execution = lambda *args, **kwargs: pytest.fail("must not start another Job")
+    evidence = {
+        "original": "original", "original_execution": original_id, "failed_executions": failed_ids,
+        "history_cutoff": "2026-12-01T00:00:00Z",
+    }
+
+    def source_evidence(*args, **kwargs):
+        assert kwargs["expected_inspect_execution"] == inspect_id
+        return evidence
+
+    verified = []
+    monkeypatch.setattr(bootstrap, "continuation_source_evidence", source_evidence)
+    monkeypatch.setattr(bootstrap, "check_recovery_authorization", lambda *args, **kwargs: None)
+    monkeypatch.setattr(bootstrap, "continuation_manifest",
+                        lambda *args: {"original": {"inspect_execution": inspect_id}})
+    monkeypatch.setattr(bootstrap, "verify_continuation_inspect",
+                        lambda *args: verified.append(args[1]["original"]["inspect_execution"]))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output.txt"))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
+    plan = type("Plan", (), {"check_window": lambda self, budget: None})()
+
+    bootstrap.continuation_prepare(az, None, plan, "42", "1", "", "")
+
+    assert verified == [inspect_id]
+    assert f"inspect_execution={inspect_id}" in (tmp_path / "output.txt").read_text()
+    assert "Reused the previously completed" in (tmp_path / "summary.md").read_text()
+
+
+@pytest.mark.parametrize(("scenario", "error"), (
+    ("valid", None),
+    ("wrong_execution", "bootstrap_continuation_inspect_identity_mismatch"),
+    ("wrong_resources", "bootstrap_continuation_inspect_mismatch"),
+))
+def test_verify_continuation_inspect_binds_exact_execution_and_job_resources(
+        bootstrap_module, scenario, error):
+    bootstrap = bootstrap_module
+    az = bootstrap.BootstrapAzure.__new__(bootstrap.BootstrapAzure)
+    az.job = "/jobs/job-sandbox-first-migration"
+    az.target = {"mysql_host": "example.mysql.database.azure.com"}
+    execution_id = f"{az.job}/executions/{bootstrap.CONTINUATION_INSPECT_EXECUTION}"
+    resource_template = {"cpu": 1, "memory": "2Gi"}
+    container = {
+        "name": "migration", "image": "example.azurecr.io/api@sha256:" + "a" * 64,
+        "command": ["python", "-m", "backend.cloud_release"],
+        "args": ["inspect", f"{bootstrap.FAILED_RUN}-{bootstrap.FAILED_ATTEMPT}-inspect",
+                 bootstrap.FAILED_CANDIDATE_SHA],
+        "env": [
+            {"name": "DATABASE_URL", "secretRef": bootstrap.release.MIGRATION_SECRET},
+            {"name": "DATABASE_TLS_REQUIRED", "value": "true"},
+            {"name": "MYSQL_HOST", "value": az.target["mysql_host"]},
+        ],
+        "resources": resource_template.copy(),
+    }
+    if scenario == "wrong_resources":
+        container["resources"]["cpu"] = 2
+    response = {"id": execution_id, "properties": {
+        "status": "Succeeded", "startTime": "2026-12-21T06:08:34Z", "endTime": "2026-12-21T06:09:29Z",
+        "template": {"containers": [container]},
+    }}
+    az.assert_execution_history = lambda *args, **kwargs: None
+    az.arm = lambda path: response
+    az.job_template = lambda: {"resources": resource_template}
+    az.job_result = lambda *args, **kwargs: {
+        "action": "inspect", "correlation": f"{bootstrap.FAILED_RUN}-{bootstrap.FAILED_ATTEMPT}-inspect",
+        "source": bootstrap.TARGET, "target": bootstrap.TARGET,
+        "result": "schema_current", "gate": "fenced",
+    }
+    inspect_id = execution_id + "-other" if scenario == "wrong_execution" else execution_id
+    document = {"original": {"inspect_execution": inspect_id}}
+    evidence = {
+        "original_execution": f"{az.job}/executions/original",
+        "failed_executions": (), "history_cutoff": "2026-12-01T00:00:00Z",
+        "backend": container["image"],
+    }
+
+    if error:
+        with pytest.raises(bootstrap.ReleaseError, match=f"^{error}$"):
+            bootstrap.verify_continuation_inspect(az, document, evidence)
+    else:
+        bootstrap.verify_continuation_inspect(az, document, evidence)
+
+
 @pytest.mark.parametrize(("scenario", "error"), (
     ("valid", None), ("wrong_owner", "bootstrap_continuation_checkpoint_conflict"),
     ("invalid_transition", "bootstrap_continuation_transition_rejected"),
@@ -871,7 +1088,10 @@ def test_continuation_window_boundary_before_cloud_reads(
 
     monkeypatch.setattr(gate, "datetime", FrozenDateTime)
     monkeypatch.setattr(bootstrap, "continuation_source_evidence", cloud_read)
-    az = type("Azure", (), {"bootstrap_checkpoint": cloud_read})()
+    az = type("Azure", (), {
+        "job": "/jobs/job-sandbox-first-migration",
+        "bootstrap_checkpoint": cloud_read,
+    })()
     plan = Cutover("maintenance", bootstrap.SOURCE, bootstrap.TARGET, "a" * 64,
                    (now, now + timedelta(seconds=budget + offset)))
     action = bootstrap.continuation_prepare if phase == "prepare" else bootstrap.continuation_complete

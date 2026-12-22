@@ -5,11 +5,13 @@ import json
 import os
 import re
 import sys
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
@@ -33,7 +35,8 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def exchange(url, *, token="", method="GET", payload=None, codes=(200,), headers=None, limit=4_194_304):
+def exchange(url, *, token="", method="GET", payload=None, codes=(200,), headers=None, limit=4_194_304,
+             retry_safe=False):
     request_headers = {"Accept": "application/json", "User-Agent": "aca-release"}
     if headers:
         request_headers.update(headers)
@@ -41,21 +44,57 @@ def exchange(url, *, token="", method="GET", payload=None, codes=(200,), headers
         request_headers["Authorization"] = f"Bearer {token}"
     if payload is not None:
         request_headers["Content-Type"] = "application/json"
-    request = Request(url, data=None if payload is None else json.dumps(payload).encode(),
-                      headers=request_headers, method=method)
-    try:
-        with build_opener(NoRedirect).open(request, timeout=30) as response:
-            body = response.read(limit + 1)
-            if len(body) > limit or response.status not in codes:
-                raise ReleaseError("unexpected_response")
-            return response.status, response.headers, body
-    except HTTPError as error:
-        with error:
-            if error.code in codes:
-                return error.code, error.headers, b""
-            raise ReleaseError(f"http_{error.code}") from None
-    except (URLError, OSError, TimeoutError):
-        raise ReleaseError("request_outcome_unknown") from None
+    parts = urlsplit(url)
+    safe_log_query = (
+        retry_safe and method == "POST" and parts.scheme == "https"
+        and parts.netloc == "api.loganalytics.azure.com"
+        and re.fullmatch(
+            r"/v1/workspaces/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+            r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/query",
+            parts.path,
+        )
+        and isinstance(payload, dict) and isinstance(payload.get("query"), str)
+    )
+    if retry_safe and not safe_log_query:
+        raise ReleaseError("unsafe_retry_scope")
+    attempts = 2 if method == "GET" or safe_log_query else 1
+    for attempt in range(attempts):
+        request = Request(url, data=None if payload is None else json.dumps(payload).encode(),
+                          headers=request_headers, method=method)
+        try:
+            with build_opener(NoRedirect).open(request, timeout=30) as response:
+                body = response.read(limit + 1)
+                if len(body) > limit or response.status not in codes:
+                    raise ReleaseError("unexpected_response")
+                return response.status, response.headers, body
+        except HTTPError as error:
+            with error:
+                if error.code in codes:
+                    return error.code, error.headers, b""
+                raise ReleaseError(f"http_{error.code}") from None
+        except (URLError, OSError, TimeoutError, HTTPException) as error:
+            if attempt + 1 < attempts:
+                time.sleep(0.25)
+                continue
+            reason = getattr(error, "reason", error)
+            cause = type(reason if isinstance(reason, BaseException) else error).__name__
+            raise ReleaseError(
+                f"request_outcome_unknown:{method}:{endpoint_kind(parts)}:{cause}:attempts={attempts}"
+            ) from None
+
+
+def endpoint_kind(parts):
+    # Only a coarse endpoint class is reported; paths and hosts may identify private resources.
+    host = (parts.hostname or "").lower()
+    if host == "management.azure.com":
+        return "arm"
+    if host == "api.loganalytics.azure.com":
+        return "logs"
+    if host == "api.github.com":
+        return "github"
+    if host.endswith(".azurecontainerapps.io"):
+        return "web"
+    return "other"
 
 
 def github(path):

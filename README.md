@@ -347,9 +347,9 @@ Window: <获准的UTC起点> to <获准的UTC截止>
 
 本地续接实现的准备入口要求至少剩余 60 分钟，首次后续写入前要求至少剩余 25 分钟；其他恢复流程仍为 135/85 分钟。各步骤继续检查剩余窗口，较短预算可能导致续接中途停止并需要人工对账；上述本地修改须经受保护流程后才会生效。
 
-入口先核验原 v0.1.7 Release、artifact、三个成功迁移 Job 的精确命令/镜像/回执、原检查点、完整执行历史和 API 已写入的 revision/config。随后只用旧 correlation `50244236678-1-inspect` 与旧候选 SHA 对目标库执行只读 `inspect`，不迁移；确认一致后才写入新的独立检查点。之后启动现有 API revision，再按 worker → keepalive → web 更新并启动。四 App 就绪后，最后以旧 owner 的固定 `50244236678-1-reopen` 核验 idle 并开门；只在确认全部成功后写入新 `verified` 与日常水位。任何状态、执行、回执或写入结果不明均停止并对账，不自动重试。
+入口先核验原 v0.1.7 Release、artifact、三个成功迁移 Job 的精确命令/镜像/回执、原检查点、完整执行历史和 API 已写入的 revision/config。随后只读验证已由获批 v0.1.9 run `50740006307/1` 创建的唯一 inspect execution `job-sandbox-first-migration-h21ig94`：必须匹配旧 correlation `50244236678-1-inspect`、旧候选 SHA、原 Job 模板及唯一 `schema_current/fenced` 回执；不再次启动 Job、不迁移。确认一致后才写入新的独立检查点。之后启动现有 API revision，再按 worker → keepalive → web 更新并启动。四 App 就绪后，最后以旧 owner 的固定 `50244236678-1-reopen` 核验 idle 并开门；只在确认全部成功后写入新 `verified` 与日常水位。仅对 HTTP GET 和精确 Log Analytics query POST 的网络级未知结果有限重试一次；Job start、App 更新、检查点及任何其他写入均不重试。网络级未知结果的错误码附带方法、端点类别（`arm`/`logs`/`github`/`web`/`other`）、异常类型和尝试次数，例如 `request_outcome_unknown:POST:logs:TimeoutError:attempts=2`，不含路径或资源 ID。校验不符或写入结果未知时停止并对账。
 
-续接使用 Azure 返回的完整执行名（包含 Job 名，不能只用末尾短后缀）核对原迁移执行及日志回执，并逐条读取历史执行模板的命令和参数。旧历史已使用固定 inspect/reopen correlation 时拒绝续接，本次绑定的执行除外。旧执行模板、命令或参数无法完整读取时也会停止，必须人工对账，不能改用 Re-run。
+续接使用 Azure 返回的完整执行名（包含 Job 名，不能只用末尾短后缀）核对原迁移执行及日志回执，并逐条读取历史执行模板的命令和参数。本次仅允许绑定已核验的 `job-sandbox-first-migration-h21ig94` inspect execution；其他既有 inspect/reopen correlation、重复执行或不匹配均拒绝。旧执行模板、命令或参数无法完整读取时也会停止，必须人工对账，不能改用 Re-run。
 
 读取 API revision 时，ARM 不返回 App 模板中四项完整字段（revision 后缀、两个扩缩容周期和临时存储）。续接只重建这四项已核实的投影差异，仍要求原 API 基线指纹、当前 App 模板及目标 revision 模板精确匹配；显式不一致和其他配置漂移均阻断。迁移 Job 执行读回会把未设置的临时存储报告为空字符串，核对原执行资源时仅忽略该空值，CPU、内存和任何非空存储值仍须与 Job 模板一致。
 
