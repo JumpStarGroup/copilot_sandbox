@@ -193,7 +193,9 @@ class ConditionalKeepaliveWorker:
                 return None
             resource_id, generation, interval = candidate
             cycle_id = str(uuid4())
-            lease_owner = f"{self.worker_id}-{cycle_id}"
+            # The per-cycle UUID keeps the owner unique; trim the worker_id prefix to fit the column.
+            prefix_limit = Plan.lease_owner.type.length - len(cycle_id) - 1
+            lease_owner = f"{self.worker_id[:prefix_limit]}-{cycle_id}"
             claimed = session.execute(update(Plan).where(
                 Plan.resource_id == resource_id, Plan.generation == generation,
                 Plan.status == "active", Plan.next_check_at <= now,
