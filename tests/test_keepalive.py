@@ -200,6 +200,19 @@ def test_legacy_target_requires_exact_identity_on_both_reads(engine, mismatch, e
         assert session.get(Plan, resource_id).last_outcome == ("identity_unverified" if mismatch else "matched")
 
 
+def test_lease_owner_fits_column_for_long_container_hostnames(engine):
+    with Session(engine) as session:
+        resource_id = add_resource(session, suffix=1, now=utcnow())
+    worker_id = "ca-sandbox-keepalive--0000001-7dc7989bf4-9rrpt-0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+    worker = ConditionalKeepaliveWorker(engine, FakeAzure(resource_id), worker_id=worker_id, enabled=True)
+    claim = worker._claim()
+    assert claim is not None
+    assert len(claim.lease_owner) <= Plan.lease_owner.type.length
+    assert claim.lease_owner.endswith(claim.cycle_id)
+    with Session(engine) as session:
+        assert session.get(Plan, resource_id).lease_owner == claim.lease_owner
+
+
 @pytest.mark.parametrize("state,second,egress,commands", [
     ("Stopped", None, 0, 0), ("Disabled", None, 0, 0),
     ("Running", "Stopped", 1, 0), ("Running", "Disabled", 1, 0),
