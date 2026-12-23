@@ -1493,6 +1493,7 @@ def test_recovery_workflow_has_readonly_first_gate_and_requires_uploaded_evidenc
     workflow = (ROOT / ".github" / "workflows" / "aca-bootstrap-trusted.yml").read_text(encoding="utf-8")
     candidate, remainder = workflow.split("\n  recovery:\n", 1)
     recovery, continuation = remainder.split("\n  continuation:\n", 1)
+    continuation, closeout = continuation.split("\n  closeout:\n", 1)
     assert "environment:" not in candidate and "id-token: write" not in candidate
     assert "mode: ${{ steps.candidate.outputs.mode }}" in candidate
     assert recovery.count("environment: aca-test-bootstrap") == 1
@@ -1507,6 +1508,12 @@ def test_recovery_workflow_has_readonly_first_gate_and_requires_uploaded_evidenc
             < continuation.index("continuation-complete"))
     assert "TRUSTED_INSPECT_EXECUTION: ${{ steps.inspect.outputs.inspect_execution }}" in continuation
     assert "az acr build" not in continuation and "upgrade" not in continuation
+    assert "if: needs.candidate.outputs.mode == 'closeout'" in closeout
+    assert closeout.count("environment: aca-test-bootstrap") == 1
+    assert closeout.count("actions/checkout@") == 1 and "path: trusted" in closeout
+    assert "run: python3 trusted/scripts/azure/aca_bootstrap.py closeout" in closeout
+    assert "upload-artifact" not in closeout and "az acr build" not in closeout
+    assert "TRUSTED_WORKFLOW_SHA: ${{ needs.candidate.outputs.trusted }}" in closeout
 
 
 @pytest.mark.parametrize("scenario, error", (
@@ -2940,3 +2947,183 @@ def test_existing_schema_migration_uses_same_locked_connection(tmp_path, monkeyp
                     assert cloud_release.migrate(connection, config, "inspect", "", owner)["source"] == expected
             assert len(locks) == 1
     engine.dispose()
+
+
+@pytest.mark.parametrize(("tag", "body_marker", "allowed"), (
+    ("v0.1.11", "Closeout: v0.1.10/51009766448/1", True),
+    ("v0.1.10", "Closeout: v0.1.10/51009766448/1", False),
+    ("v0.1.11", "Closeout: v0.1.10/51009766448/2", False),
+    ("v0.1.11", "Closeout: v0.1.10/51009766448/1\nContinuation: v0.1.7/50244236678/1", False),
+    ("v0.1.11", "Closeout: v0.1.10/51009766448/1\nCloseout: v0.1.10/51009766448/1", False),
+))
+def test_bootstrap_closeout_release_is_bound_to_the_exact_failed_continuation(
+        bootstrap_module, monkeypatch, tmp_path, tag, body_marker, allowed):
+    bootstrap = bootstrap_module
+    from release_gate import cutover
+    body = notes(bootstrap.SOURCE, bootstrap.TARGET) + body_marker + "\n"
+    plan = cutover(body)
+    selected = bootstrap.release.Candidate(tag, "a" * 40, "41")
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"release": {"body": body}}), encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setattr(bootstrap, "candidate", lambda: (selected, plan))
+    if allowed:
+        assert bootstrap.check_candidate() == (selected, plan, "closeout")
+    else:
+        with pytest.raises(bootstrap.ReleaseError,
+                           match="not_the_approved_bootstrap_release|bootstrap_continuation_attestation_missing"):
+            bootstrap.check_candidate()
+
+
+@pytest.mark.parametrize(("scenario", "error"), (
+    ("web_scaled_to_zero", None),
+    ("stage_reopen", "bootstrap_closeout_state_mismatch"),
+    ("watermark_exists", "bootstrap_closeout_state_mismatch"),
+    ("api_never_ready", "bootstrap_continuation_api_verification_failed"),
+    ("state_changed_before_write", "bootstrap_closeout_state_changed"),
+))
+def test_closeout_verifies_exact_state_waits_for_scale_to_zero_and_writes_once(
+        bootstrap_module, release_modules, monkeypatch, scenario, error):
+    bootstrap = bootstrap_module
+    aca, _ = release_modules
+    monkeypatch.setattr(aca.time, "sleep", lambda _: None)
+    clock = iter(range(0, 100_000, 60))
+    monkeypatch.setattr(aca.time, "monotonic", lambda: next(clock))
+    selected = aca.Candidate("v0.1.11", "a" * 40, "51")
+    plan = bootstrap.cutover(notes(bootstrap.SOURCE, bootstrap.TARGET))
+    original = aca.Checkpoint(
+        "inspect", aca.Candidate(bootstrap.FIRST_TAG, bootstrap.ORIGINAL_SHA, "10"),
+        bootstrap.ORIGINAL_RUN, "1", "1", manifest_digest="sha256:" + "b" * 64)
+    old_selected = aca.Candidate("v0.1.7", bootstrap.FAILED_CANDIDATE_SHA, "21")
+    recovery = aca.Checkpoint("update-api", old_selected, bootstrap.FAILED_RUN, "1", "1",
+                              manifest_digest=bootstrap.FAILED_ARTIFACT_DIGEST)
+    expected = bootstrap.ContinuationCheckpoint(
+        "verify", bootstrap.closeout_candidate(), bootstrap.CLOSEOUT_RUN, "1",
+        bootstrap.CLOSEOUT_ARTIFACT_DIGEST.removeprefix("sha256:"),
+        hashlib.sha256(recovery.encode().encode()).hexdigest())
+    current = bootstrap.replace(expected, stage="reopen") if scenario == "stage_reopen" else expected
+    backend_digest, web_digest = "sha256:" + "c" * 64, "sha256:" + "d" * 64
+    document = {"digests": {"backend": backend_digest, "web": web_digest}}
+    monkeypatch.setattr(bootstrap, "original_release_evidence", lambda az, cp: ({"id": 1}, plan))
+    monkeypatch.setattr(bootstrap, "original_artifact", lambda az, cp, p: ({"id": 2}, document))
+    monkeypatch.setattr(bootstrap, "failed_recovery_release", lambda: (old_selected, {}, {}, plan))
+    monkeypatch.setattr(bootstrap, "closeout_release_evidence", lambda: plan)
+    monkeypatch.setattr(bootstrap, "closeout_manifest", lambda az, p, d: {})
+    monkeypatch.setattr(bootstrap, "verify_original_preflight",
+                        lambda *args, **kwargs: ("/jobs/migration/executions/original", "2026-12-01T00:00:00Z"))
+    histories = []
+    monkeypatch.setattr(bootstrap, "assert_continuation_history",
+                        lambda az, ids, cutoff, **kwargs: histories.append((ids, kwargs)))
+    monkeypatch.setattr(bootstrap, "verify_closeout_reopen", lambda az, backend: None)
+    authorizations = []
+    monkeypatch.setattr(bootstrap, "check_recovery_authorization",
+                        lambda s, p, budget: authorizations.append(budget))
+    events = []
+
+    class FakeAzure:
+        job = "/jobs/migration"
+        registry_host = "test.azurecr.io"
+
+        def __init__(self):
+            self.web_calls = 0
+            self.continuation_reads = 0
+
+        def bootstrap_checkpoint(self):
+            return original
+
+        def recovery_checkpoint(self):
+            return recovery
+
+        def continuation_checkpoint(self):
+            self.continuation_reads += 1
+            if scenario == "state_changed_before_write" and self.continuation_reads > 1:
+                return bootstrap.replace(expected, stage="verified")
+            return current
+
+        def tags(self):
+            tags = {bootstrap.KEY: original.encode()}
+            if scenario == "watermark_exists":
+                tags[aca.KEY] = "existing"
+            return tags
+
+        def ready(self, name, image, *, run=None, revision_name=None):
+            events.append(("ready", name))
+            if name == "api":
+                assert revision_name == bootstrap.FAILED_API_REVISION
+                return None if scenario == "api_never_ready" else (image, revision_name)
+            assert run == bootstrap.CLOSEOUT_RUN
+            if name == "web":
+                self.web_calls += 1
+                if self.web_calls < 3:
+                    return None
+            return image, f"{name}--r{run}-a1"
+
+        def assert_keepalive_config(self):
+            events.append(("config", "keepalive"))
+
+        def probes(self):
+            events.append(("probes", "all"))
+
+        def finish_continuation(self, old, prior, previous, final, daily):
+            events.append(("finish", (old, prior, previous, final, daily)))
+
+    az = FakeAzure()
+    if error:
+        with pytest.raises(aca.ReleaseError, match=error):
+            bootstrap.closeout(az, selected, plan, "61", "1")
+        assert not any(kind == "finish" for kind, _ in events)
+        return
+    bootstrap.closeout(az, selected, plan, "61", "1")
+    assert az.web_calls == 3
+    finishes = [value for kind, value in events if kind == "finish"]
+    assert finishes == [(original, recovery, expected, bootstrap.replace(expected, stage="verified"),
+                         aca.Checkpoint("closed", bootstrap.closeout_candidate(), bootstrap.CLOSEOUT_RUN, "1", "1"))]
+    assert events[-1][0] == "finish" and authorizations == [0]
+    assert len(histories) == 2
+    ids, kwargs = histories[0]
+    assert ids[-2:] == (f"/jobs/migration/executions/{bootstrap.CONTINUATION_INSPECT_EXECUTION}",
+                        f"/jobs/migration/executions/{bootstrap.CLOSEOUT_REOPEN_EXECUTION}")
+    assert kwargs["reopen_execution"] == ids[-1]
+
+
+@pytest.mark.parametrize(("mutation", "error"), (
+    (None, None),
+    ("rerun", "bootstrap_closeout_attempt_history_changed"),
+    ("success", "bootstrap_closeout_run_mismatch"),
+    ("trusted", "bootstrap_closeout_workflow_mismatch"),
+    ("job", "bootstrap_closeout_jobs_mismatch"),
+    ("step", "bootstrap_closeout_steps_mismatch"),
+    ("mutable", "bootstrap_closeout_release_mismatch"),
+    ("tag", "bootstrap_closeout_tag_mismatch"),
+    ("notes", "bootstrap_closeout_release_notes_mismatch"),
+))
+def test_closeout_release_evidence_binds_the_failed_v0110_run(bootstrap_module, monkeypatch, mutation, error):
+    bootstrap = bootstrap_module
+    body = (notes(bootstrap.SOURCE, bootstrap.TARGET)
+            + ("Continuation: v0.1.6/1/1\n" if mutation == "notes" else "Continuation: v0.1.7/50244236678/1\n"))
+    run = {"id": int(bootstrap.CLOSEOUT_RUN), "run_attempt": 2 if mutation == "rerun" else 1,
+           "event": "release", "status": "completed",
+           "conclusion": "success" if mutation == "success" else "failure", "head_sha": bootstrap.CLOSEOUT_SHA,
+           "referenced_workflows": [{"path": bootstrap.WORKFLOW + "@" + bootstrap.CLOSEOUT_TRUSTED_SHA,
+                                     "sha": ("f" * 40) if mutation == "trusted" else bootstrap.CLOSEOUT_TRUSTED_SHA}]}
+    jobs = [{"name": name, "conclusion": "success" if mutation == "job" and value == "skipped" else value,
+             "status": "completed", "run_attempt": 1,
+             "steps": [{"name": step, "conclusion": "success" if mutation == "step" else result}
+                       for step, result in bootstrap.CLOSEOUT_STEPS.items()]}
+            for name, value in bootstrap.CLOSEOUT_JOBS.items()]
+    responses = {
+        f"/actions/runs/{bootstrap.CLOSEOUT_RUN}": run,
+        f"/actions/runs/{bootstrap.CLOSEOUT_RUN}/attempts/1": run,
+        f"/actions/runs/{bootstrap.CLOSEOUT_RUN}/attempts/1/jobs?per_page=100": {"total_count": 3, "jobs": jobs},
+        "/releases/tags/v0.1.10": {"id": int(bootstrap.CLOSEOUT_RELEASE_ID), "tag_name": "v0.1.10",
+                                   "draft": False, "prerelease": False, "immutable": mutation != "mutable",
+                                   "published_at": "2026-12-22T08:22:24Z", "body": body},
+        "/git/ref/tags/v0.1.10": {"object": {"type": "commit",
+                                             "sha": "b" * 40 if mutation == "tag" else bootstrap.CLOSEOUT_SHA}},
+    }
+    monkeypatch.setattr(bootstrap.release, "github", lambda path: responses[path])
+    if error:
+        with pytest.raises(bootstrap.ReleaseError, match=f"^{error}$"):
+            bootstrap.closeout_release_evidence()
+    else:
+        assert bootstrap.closeout_release_evidence().mode == "maintenance"
