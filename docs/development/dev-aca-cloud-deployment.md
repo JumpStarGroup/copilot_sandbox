@@ -1665,3 +1665,4 @@ ACR 读回为 `LegacyRegistryPermissions`、管理员账号关闭；当前含 `s
 - `docs/evidence/` 被 `.gitignore` 忽略：本工作区 53 个忽略项（422 个文件）以“不覆盖已有文件”方式复制到主仓库同路径，预检无冲突，逐文件 SHA-256 校验 422/422 一致后删除源。
 - 删除已合入 main 的本地分支：`agents/aca-actions-existing-env`、`agents/aca-caller-b6`、`agents/wechat-acp-integration-copilot-sandbox`、`agents/wechat-acp-integration-sandbox`、`feat/sandbox-conditional-keepalive`、`feat/sandbox-pat-renewal`（此前已删 `agents/aca-release-runbook`、`agents/keepalive-lease-owner-length`）。远程分支未删除。
 - 保留：本工作区（用户未选择删除）及其分支 `agents/aca-closeout-v0110`；`copilot_sandbox-native-local-development` 及 `feat/native-local-development`（含 4 个未跟踪旧证据目录）。
+- **14:10 补充（完成所选清理）**：主仓库 `C:\source\copilot_sandbox` 最终切回 `main`（`c2f9faf`）。为删除仍被工作区占用、但已合入 main 的分支，将本工作区与 `copilot_sandbox-native-local-development` 改为 detached HEAD（工作区文件和未提交/未跟踪内容不变），随后删除本地分支 `agents/aca-closeout-v0110`、`feat/native-local-development`。剩余本地分支仅 `main` 与尚未合入的 PR #44 分支 `agents/aca-docs-sync`。两个工作区目录本身按用户选择保留。
