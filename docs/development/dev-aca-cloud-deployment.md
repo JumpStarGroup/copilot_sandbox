@@ -1655,3 +1655,13 @@ ACR 读回为 `LegacyRegistryPermissions`、管理员账号关闭；当前含 `s
   - 误建应用 `aca-test-bootstrap-complete`（`4a19e881…`）已于 05:52:20Z 删除，位于“已删除的应用程序”，30 天内可恢复。
   - 现存应用：`github-aca-test-bootstrap`、`copilot-sandbox-poc-worker`（本机开发身份，保留待议）、`GitHub Enterprise Managed User`、`ExchangeOnlineApp-26-04-15-01`（与本项目无关）。
 - GitHub `aca-test` 的 `ACA_RELEASE_OIDC_SUBJECT` 未改（更新时间仍为 12-23 09:03:47Z），与剩余凭据一致。bootstrap 流程已无法换取 Azure 令牌，符合设计第 231/250/279 行“收尾后撤销 bootstrap 信任”的要求。
+
+#### 2026-12-24 14:10 +08:00：本地工作区整理，文档同步 PR #44
+
+- **用户决定**（结构化表单）：阶段文档提交到 main（docs-only PR）；本地证据移到主仓库 `docs/evidence`；删除已合入 main 的本地分支；主仓库切回 main。
+- 删除临时 worktree `keepalive-lease-fix`（无未提交改动，分支已在 main）。
+- 主仓库 `C:\source\copilot_sandbox` 丢弃 `scripts/start.py` 的一行空行删除，切回 main 并快进到 `c2f9faf`；两个 stash 保留。
+- 核对 main 上 4 份文档与本工作区基线 `850b171` 完全一致后，在主仓库分支 `agents/aca-docs-sync` 复制 5 份文档（仅新增 488 行），扫描未发现凭据样式内容，提交 `241c07d`，创建 [PR #44](https://github.com/JumpStarGroup/copilot_sandbox/pull/44) 请 `JumpXStar` 审核。只改 `docs/`，合并后无需发布。
+- `docs/evidence/` 被 `.gitignore` 忽略：本工作区 53 个忽略项（422 个文件）以“不覆盖已有文件”方式复制到主仓库同路径，预检无冲突，逐文件 SHA-256 校验 422/422 一致后删除源。
+- 删除已合入 main 的本地分支：`agents/aca-actions-existing-env`、`agents/aca-caller-b6`、`agents/wechat-acp-integration-copilot-sandbox`、`agents/wechat-acp-integration-sandbox`、`feat/sandbox-conditional-keepalive`、`feat/sandbox-pat-renewal`（此前已删 `agents/aca-release-runbook`、`agents/keepalive-lease-owner-length`）。远程分支未删除。
+- 保留：本工作区（用户未选择删除）及其分支 `agents/aca-closeout-v0110`；`copilot_sandbox-native-local-development` 及 `feat/native-local-development`（含 4 个未跟踪旧证据目录）。
