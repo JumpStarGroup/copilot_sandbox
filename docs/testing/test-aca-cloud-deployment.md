@@ -1,5 +1,47 @@
 # ACA 四 App 发布独立验证
 
+## QA-R16-04：r16.1 复用 inspect 与只读重试的本机独立验证（2026-12-22）
+
+- **结论：本机技术门禁通过，可进入受保护 PR 流程；这不是发布放行。** 范围：r16.1 当前未提交实现（复用 `job-sandbox-first-migration-h21ig94`、只读请求单次重试、错误码细化）。未提交、未推送、无 Azure/数据库写入、未运行 Actions/Release、未运行 Web（四 App 仍停止，Web 阶段待实际部署后执行）。
+- **输入**：[设计 r16.1](../design/design-aca-cloud-deployment.md#r16-1-reuse-inspect)（用户 2026-12-21 17:27 +08:00 批准）、[Dev 14:44/15:05/16:58 记录](../development/dev-aca-cloud-deployment.md)、需求 r17。分支 `agents/aca-actions-existing-env`，HEAD `b471e57` 加未提交改动；内容 SHA-256 见证据 `context.txt`。
+- **后端门禁**：清除 DB/Azure/GitHub/发布环境变量后执行 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --tb=short -rs tests\test_aca_release.py tests\test_migrations.py`，退出码 0：**312 passed、5 skipped**（5 项需专用 MySQL，未获准使用，不计通过）。与 Dev 结果一致。
+- **独立审查**：prepare 与 complete 都调用 `verify_continuation_inspect`，执行 ID 硬编码为 `h21ig94` 并核对镜像/命令/参数/环境/资源/唯一回执；`assert_continuation_history` 只允许该 inspect 和随后本次 reopen 的固定 correlation，其他执行均拒绝。complete 的每个写前边界仍复核窗口、检查点和历史。`exchange` 仅对 GET 与精确 Log Analytics query 重试一次，Job start/PATCH/tags 永不重试，写请求申请重试即 `unsafe_retry_scope`；错误码不含路径或资源 ID。受信工作流 `steps.inspect.outputs.inspect_execution → TRUSTED_INSPECT_EXECUTION` 衔接不变。未发现缺陷。
+- **今日现场只读预演**（本机 Azure CLI 用户身份，只放行 GET/日志查询，拦截一切写请求）：
+  - 用 v0.1.9 原说明：入口即 `maintenance_window_not_open`，验证过期窗口被阻断。
+  - 仅在本机把窗口替换为 `2026-12-22T01:00:00Z to 2026-12-22T15:59:00Z`：prepare 与 complete 全部只读门禁通过，158 次 GET、10 次日志查询；首个写请求为 web 续接检查点 PATCH，发送前拦截；退出码 0，临时 worktree 已清理。说明 Job 历史、四 App 停止状态、API revision 和检查点与昨天对账结果一致，没有新增执行或漂移。
+  - 查询审计已记录本次预演查询（`LAQueryLogs` 已入库 4 条、全部 200，余下仍在入库）。
+- **未验证/风险**：真实 runner 的 OIDC 交换、写入阶段（检查点、四 App 启动/更新、reopen、最终水位）及 Web 专项/回归只能在获批的实际运行中验证。r16.1 要求的 `External writer isolation` 证明须覆盖**自 2026-12-21T06:09:20Z 起持续至本次续接结束**，这是人工门禁，本报告不能证明；`DBA verification` 需按 r16 §1.4 重新提供。reopen 是开门前唯一实时数据库复核。
+- **证据**：`docs/evidence/aca-cloud-deployment/test-r161-20261222-0928/`（`context.txt`、`backend.log`、`readonly-rehearsal-expired-window.log`、`readonly-rehearsal.log`）。
+- **Issue**：当前 MCP 无评论写入工具，#1 未同步。
+
+## QA-R16-03：C5 ACA 测试环境发布前独立只读复核（2026-12-21）
+
+- **结论：现场技术门禁失败，发布放行阻塞。** C5 的候选来源、主线 CI、定向本机测试与真实旧任务名验证通过；但 B4 对目标 API 的旧基线指纹校验在实际 ARM GET 投影上可重现失败。未取得本次 Environment 审批或实际业务接受。保留现场，不使用 C5 创建新 Release，不 Re-run v0.1.7/v0.1.8。
+- **任务与输入**：`SDLCRole_Test`；沿用 `aca-cloud-deployment` / [Issue #1](https://github.com/JumpStarGroup/copilot_sandbox/issues/1)，Windows 仓库根 `C:\source\copilot_sandbox.worktrees\wechat-acp-integration-copilot-sandbox`，分支 `agents/aca-actions-existing-env`。复核[项目工作流 §1.2](../PROJECT-WORKFLOW-ROLES-DEV-TEST.md)、[README](../../README.md#aca-existing-release)、[已确认需求 r17 §5](../requirements/req-aca-cloud-deployment.md#5-确认与下一步)、[设计 r16](../design/design-aca-cloud-deployment.md#r16-v017-continuation)（用户 2026-12-18 15:50:52 +08:00 批准实施，2026-12-21 10:43 +08:00 确认 60/25 设计决定）、[Dev 记录本轮末段](../development/dev-aca-cloud-deployment.md)、本报告 QA-R16-02 和 [11:06 DB v2 证据](../evidence/aca-cloud-deployment/aca-db-readonly-20261221-1047/results.md)。已读 #1 正文及分页相关交付；正文是历史草案。`docs/releases/release-v0.1.7.md` 是旧失败记录，本轮不改；未发现最终候选适用的 Dev 独立发布清单，现有候选/信任/现场交付见 Dev 末段。精确内容标识、改动、命令与输出见[本轮证据](../evidence/aca-cloud-deployment/test-aca-c5-20261221-1300-0800/results.md)，Dev 文档未提交改动完整保留。
+- **授权边界**：用户本轮表单仅授权本机隔离验证、GitHub 与指定 ACA 测试组既有证据只读复核，以及 #1 阶段评论；不启动 App/Job、不执行新的数据库查询或写库，不读 Secret 值、不改产品或云端配置，不创建 Release、不审批、不迁移、不重跑。原窗口上限为 2026-12-21 北京时间 18:00；该时间和用户确认的持续隔离均不是发布授权。
+
+### 已核验内容与 AC
+
+| AC | 本轮独立结果及边界 |
+| --- | --- |
+| AC-07a/08a/09 | [PR #35](https://github.com/JumpStarGroup/copilot_sandbox/pull/35) 合入 B4=`2eed5c72cc35e07b670c87443ddef6ae96a25823`；[PR #36](https://github.com/JumpStarGroup/copilot_sandbox/pull/36) head `b942d15b1bfd468e5c5c0b37c446d0ded1b1e667` 由非作者 `JumpXStar` 审核并合入 C5=`3fbecd778e276ddc38fc470171662c9d0c78a646`，两者 Git tree 相同。C5 唯一正式 `published` caller 变化为固定 B4；[最终 `main` CI 50731168679/1](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50731168679) 确为 C5 push，已终结成功，`Backend checks` 与 `Web build` 均成功。读回 `aca-test-bootstrap` 具名 reviewer、防自批、禁管理员绕过及唯一 `Tag: v*`，这些是配置而非本次审批。Entra Graph 条件访问限制本会话；管理员在获准管理会话的精确 B4 凭据读回是**管理员证据**，非 Test 直读。Test 独立精确匹配 GitHub Variable 全文，核验 13 项 Secret 元数据，未读值。未发生真实 runner OIDC 签发/交换，未用操作者 ARM 权限代替 runner 身份。 |
+| AC-11a/13 | 旧 [50244236678/1](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50244236678) 是 C0 的失败 `release`，恰好两个 API jobs：`aca-test / Verify first Release candidate`（成功）和 `aca-test / Verify evidence and recover the ACA deployment`（失败）。本地 B4 精确接受这两个全名、拒绝缺前缀和额外任务；核对 v0.1.8 在名字校验处失败，后续存证/执行跳过，与现场无续接水位、无固定旧 correlation 的 ARM 读回一致。C5 定向门禁退出 0，**57 passed、224 deselected**；不把 QA-R16-02 的 5 个专用 MySQL 未运行计为通过。已核验两个旧 artifact 的实际 ZIP、候选/说明/旧检查点绑定及五份应用归档等价，不只是 artifact 元数据。原迁移 Job 的 9 条唯一终态历史逐条读回，原预检及三个事故执行完整名、参数与镜像匹配；原唯一日志回执的当次受信核验未执行。 |
+| AC-03a/11a/13 | 最新既有 DB v2 快照 **11:06:16 +08:00**，其执行在 ARM 为成功、事故同 digest、仅应用库 Secret 引用。既有 TLS 只读事务回执记录目标 `0009_keepalive_rules`、单一 protocol 2 `fenced`、旧 owner `50244236678:213b5986b6fa598911130dfea4b29b642e903db8` 精确匹配，无 in-flight work、应用 `idle=true`。11 张 Alembic 表的约定结构双向比对成立；Boolean/tinyint 和 21 个 MySQL 约束索引已有解释。该检查不覆盖默认值、自增、排序规则、CHECK、外键动作、索引方向/前缀、触发器及视图，不是逐字节 DDL 等价。原账号可 DML，显式只读事务不是账号级只读权限；执行前仍需授权 DBA/Environment reviewer 确认符合 r16 的 DBA 证据路径，或由设计负责人确认受信等效路径（本轮不再查库）。当前表单独立提供**环境隔离确认**：自 11:06 核验起无旁路写入、持续隔离至本次续接结束；ARM 与 DB 快照不独立证明持续隔离。如改期或隔离/证据有效性不明，必须重新确认，不沿用旧窗口。 |
+| AC-10a/10b/12/13 | 四 App ARM 元数据均 `Stopped/Succeeded`、所有 revision 零副本；API 唯一 active/latest/ready 为原事故 revision，旧两份检查点匹配且无新水位，worker/web 指纹与 keepalive 外壳通过本轮检查。**API 实际配置校验失败**，见缺陷。ACR ARM 仅证实已有目标注册表及 admin 禁用，不证明 OCI digest 存在、平台或实际 runner 拉取；已停止并非服务就绪。未进行任何应用启动、健康探测、部署专项/必跑 Web 回归或部署后验证。 |
+
+### 窗口处置和阻塞缺陷
+
+- **QA-R16-02 的设计文字冲突已解除**：r16 §2 与 §3 一致，B4 定向边界通过。一次性续接 prepare 入口至少剩 **60 分钟**；代码在固定 `inspect` 前、complete 入口和首个续接检查点写前复核至少 **25 分钟**。其他首次恢复仍为 **135/85 分钟**。这不是 60 分钟端到端保证。prepare/上传证据/complete 的 step 上限分别为 50/10/85 分钟，另有调度、读回、各 App 就绪与开门/收尾耗时；即使在 25 分钟边界合法，唯一 inspect 可能已消耗，complete 仍会因余量不足停止。若仍以 18:00 +08:00 为截止，**17:00/17:35 只是 60/25 的数学边界，不是建议启动/审批时间**。须由获授权的负责人给出各段真实余量，覆盖重验、唯一 inspect、存证、四 App、reopen/验证和收尾，确认同一获准窗口内足够且无并发；不能只按最低门槛排程。过期、漂移、未知结果或预算不足必须停止推进并人工对账；尤其 inspect 已启动、任何写入已发出、reopen 或其结果不明时，不重放、不清理检查点、不自动开/关门或回退。
+- **QA-R16-03-A（阻塞；AC-10a/10b/11a/13；退 Dev）**：在 C5/B4 下，用 [Test 只读复现](../evidence/aca-cloud-deployment/test-aca-c5-20261221-1300-0800/verify-api-baseline.py) 读回已校验 artifact 和指定 App/revisions，按实际 B4 逻辑用现有 API App 的配置/身份和旧 digest 对应的 revision 模板重建原 API 指纹。**预期**匹配原 artifact，再准确比较目标 revision 与 App 当前模板、方可进入固定 inspect；**实际**两次只读重建均不匹配，调用 `verify_failed_api_revision` 返回 `bootstrap_continuation_api_baseline_mismatch`，脚本退出 1。目标 revision 与 App 模板也观察到 `ephemeralStorage`、`revisionSuffix`、`cooldownPeriod`、`pollingInterval` 字段差异。尚不能断言旧指纹失败唯一根因或这些字段可安全忽略；也不能用 `Healthy`、名称或镜像摘要代替精确配置校验。此门禁在 inspect 前，未启动或消耗固定 inspect。由 Dev 对账 ARM 投影和已审基线、增加真实投影形状与漂移拒绝回归，若需改变校验契约由 Architect 确认；不改旧 artifact/检查点，不通过弱化断言或 PATCH 现场绕过。若改受信代码，重新取得受保护合入 SHA、精确绑定、caller 候选和该候选 `main` CI，独立复测后才重审。
+
+### 技术放行条件、未执行项与交接
+
+1. **未满足**：关闭 QA-R16-03-A，并在实际批准候选和仍有效的 ACA 只读投影上独立复测精确基线与目标模板；补齐对应 Dev 发布/对账清单及适用证据。若候选或受信 SHA 变化，重新验证身份、归档等价和 main CI，不能沿用 C5 放行。
+2. **当次需重新核验**：由环境负责人和获准 reviewer 确认充分分段余量、持续隔离及 DBA 证据有效性；复核原两份检查点、无新增/不明 Job 与在途 Release、旧回执和原 OCI digests/平台。只有另行明确授权后才允许新正式不可变 Release 固定到实际合格候选；重新读回当次说明、Tag、run/attempt。由非发起人按 `aca-test-bootstrap` 对该运行单独审批（`approve <run_id>/1`）；本轮未有该 Release 或审批，PR 审核、历史审批、隔离确认和 Issue 评论均不能替代。获准运行须先验证实际 runner OIDC 与既有权限，再按 r16 固定旧 owner 执行唯一受控 `inspect`，不重复迁移；四 App 与实际目标就绪通过后才允许一次 `reopen`，按状态收尾。已失效的窗口或未知/部分结果先对账，不 Re-run。
+3. **业务接受未满足**：表单只填负责人 `DevOps-zhuang`，无实际接受决定、接受范围、证据链接；不视为接受，不能建议发布。由有权人类明确作出并留证；本轮不自动发起 PM 验收。应用就绪、专项/回归、实际版本 smoke、固定 inspect/reopen、新 SQL、迁移均未执行；非授权或现场失败，不计为通过。没有生产结论、部署完成结论或技术 sign-off。
+4. **手动交接**：通过 `/agent SDLCRole_Dev` 交 API 缺陷和证据；如须调整设计投影或 DBA 证据条件，交 `/agent SDLCRole_Architect`。业务接受缺口交由人类，明确请求时可由 `/agent SDLCRole_PM` 协助。
+5. **远程同步已完成**：本机报告和证据先保存，再通过已获准等效 `gh issue comment` 追加并经 GET 读回核验 [Issue #1 阶段评论](https://github.com/JumpStarGroup/copilot_sandbox/issues/1#issuecomment-7902215594)（`7902215594`）；未改正文、状态或标签，没有远程 QA sign-off。
+
 ## QA-R16-02：v0.1.8 Job 名称修复与续接预算复核（2026-12-21）
 
 - **任务/输入**：`aca-cloud-deployment` / [Issue #1](https://github.com/JumpStarGroup/copilot_sandbox/issues/1)，角色 `SDLCRole_Test`；工作目录 `C:\source\copilot_sandbox.worktrees\wechat-acp-integration-copilot-sandbox`，分支 `agents/aca-actions-existing-env`。复核已确认需求 r17（`docs/requirements/req-aca-cloud-deployment.md`）、已批准设计 r16（`docs/design/design-aca-cloud-deployment.md`）、Dev 当前记录 `docs/development/dev-aca-cloud-deployment.md`、README 与项目工作流。用户明确授权 Issue #1 跟踪。#1 正文及最新评论已读取；评论 `7900365654` 记载 60/25 分钟两处实现及设计 §2/§3 冲突，`7900337550` 记载准备 50 分钟与存证 10 分钟的 workflow 上限及可能耗尽预算。Dev 记录最新记录 v0.1.8 run `50721008532/1` 因 job 名称不匹配在 `continuation-prepare` 失败；该现场事实未由本轮独立访问 Actions 验证。
