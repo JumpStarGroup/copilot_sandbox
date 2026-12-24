@@ -287,6 +287,8 @@ PAT 创建保留 Copilot preset、凭据引用和标签，不发送上述镜像�
 
 启用后，从受保护 `main` 上通过 CI 的提交发布正式、不可变的 `vMAJOR.MINOR.PATCH` GitHub Release。只有正式 `published` 事件才进入发布审批。审批人不是发起人；批准后才由 Actions 构建和推送、按需迁移现有 MySQL，然后协调更新并核验 API、worker、keepalive、web 四个独立 App。`main` 合并只跑 CI，推 Tag、草稿、预发布及编辑说明不部署。发布的实际结果以 Actions 摘要和 Azure 读回为准，不以 Release 本身为准。
 
+发布逻辑与 Release／候选 commit 之间的约定、发布前的只读预演，以及更新受信发布逻辑的标准流程（合入发布逻辑 → 改 Entra 联合凭据 → 改 GitHub Secret → 提 PR 改入口 SHA → PR 审核合入且 main CI 成功后只读预演 → 发 Release），见 [ACA 发布约定与标准操作手册](docs/development/aca-release-runbook.md)。App 团队只需 GitHub 权限即可判断是否需要发布并创建 Release；只读预演脚本 `scripts/azure/aca_release_rehearsal.py` 需要 Azure 只读权限，仅供 Infra 团队使用。
+
 Release 说明模板（功能和修复没有变化时可写 `None`；schema 字段填写实际已审阅的 revision）：
 
 ```text
