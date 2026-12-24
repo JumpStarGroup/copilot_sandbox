@@ -1,5 +1,62 @@
 # 平台 ACA 云部署设计
 
+<a id="r16-2-closeout"></a>
+
+## r16.2：v0.1.10 `verify` 检查点一次性收尾与最终核验轮询（已批准）
+
+- **任务与输入**：`aca-cloud-deployment` / [#1](https://github.com/JumpStarGroup/copilot_sandbox/issues/1)；2026-12-22 20:50 +08:00，由 `SDLCRole_Dev` 按用户“先收尾，再开开关，请实现”起草，**需 Architect 复核及人类批准**后才可合并、发布。依据：[r16.1](#r16-1-reuse-inspect)、[v0.1.10 发布记录](../releases/release-v0.1.10.md)、[Dev 16:47 记录](../development/dev-aca-cloud-deployment.md)。其余 r16/r16.1 条款不变。
+- **触发事实**：v0.1.10 run `51009766448/1` 已完成唯一 reopen（`rp1dmvj`，回执 `opened/gate=open`）及三 App 更新，API 保持原 revision；最终 `all(az.ready(...))` 单次检查与 web scale-to-zero（KEDA 08:40:25Z）竞态，抛出 `bootstrap_continuation_application_verification_failed`。web 标签续接检查点停在 `verify`，无 `release-checkpoint`。之后读回四 App 健康、首页 200、`/api/health` 数据库 ok。
+
+### 决策
+
+1. **新增一次性 `closeout` 模式（仅此现场）**：正式递增 Release 的 `## Migration and downtime` 唯一标记 `Closeout: v0.1.10/51009766448/1`，不得同时含 Recovery/Continuation 标记，版本须大于 v0.1.10；`maintenance`、`0004 -> 0009` 和窗口规则沿用。执行环境仍为 `aca-test-bootstrap`，须当次非发起人审批，仅 attempt 1。
+2. **只读核验后单次写入**：核对原 v0.1.3 检查点/运行/artifact、v0.1.7 恢复检查点，以及 v0.1.10 Release（不可变、Tag→`ef41861`、Continuation 标记）、run（completed/failure、受信 B6、三个 job 及失败步骤精确匹配）、artifact `17526901717`（摘要、候选、run、notes、target、digest、inspect 绑定）；续接检查点必须精确等于 `verify`（v0.1.10、run、artifact、恢复检查点摘要）且无日常水位；迁移 Job 历史必须恰为原预检 + 三个事故执行 + `h21ig94` + `rp1dmvj`，reopen 执行模板与唯一回执精确匹配；四 App 轮询就绪（worker/keepalive/web 为 run `51009766448` revision 与原 digest，API 为原 revision），keepalive 配置与首页/`/api/health` 探测通过。写前再次复核审批、窗口、检查点和历史，然后仅用既有 `finish_continuation` 写入 `verified` 与 `closed` 水位，值与原 run 本应写入的完全相同（候选 v0.1.10、run `51009766448`）。不启动 Job、不改 App/数据库/gate，不新建 artifact。
+3. **最终核验改为有界轮询**：续接与收尾的 App 最终核验对每个 App 最多轮询 480 秒；web 零副本时 `ready()` 探测 `/healthz` 唤醒后再判定。不放宽 digest、revision、健康或流量条件。
+4. **受信 SHA 与 caller（为当日完成而压缩，须批准）**：同一 PR 两个提交——提交 1 为受信实现 `H`，提交 2 仅把 caller 固定到 `H`；**必须以 merge commit 合并**（保留 `H` 在 main 历史），合并并通过 main CI 后，Entra `aca-test-bootstrap-complete` 与 GitHub Environment subject 精确切换到 `H`。若批准人要求 `H` 为合并提交，则退回原两 PR 流程。
+5. **不需要新的 DBA/隔离证明**：收尾不访问数据库、不改变 gate；环境已开放运行。
+
+### 验证映射（计划）
+
+| 标准 | 验证 |
+| --- | --- |
+| AC-11a/13 | 单测：标记精确、版本、混合标记拒绝；检查点非 `verify`、已有水位、写前状态变化均零写入；web 前两次未就绪后成功；API 不就绪失败；只调用一次 `finish_continuation` 且值精确。v0.1.10 运行/Release/Tag/notes/job/step 各项篡改分别拒绝。 |
+| AC-10a/10b | 本机真实环境只读预演（GET/日志查询放行，其他写拦截）：**两处目标指纹门禁除外**的其余门禁通过，唯一拟写为最终标签写入，内容精确。目标指纹依赖不可读的 Environment Secret，本机推导值不匹配，无法本机验证；依据是 v0.1.10 run 以相同代码和未变更的 Secret 已通过同一比较（见 Dev 21:05 更正）。实际运行由 Actions 摘要与标签读回证明，指纹不符即零写入停止。 |
+| AC-07a/08a/09 | PR 审核合并、main CI、OIDC subject 精确切换至 `H`、当次 Environment 审批。 |
+
+- **人类批准**：本对话用户（GitHub `DevOps-zhuang`）于 **2026-12-23 09:56 +08:00** 回复“批准你的建议，请立即开始执行”，批准本节当前完整内容（含决策 4 的同 PR 两提交、merge commit 合并流程），并同意 Test 独立验证与 PR 审核并行。设计批准不代替 PR 独立审核、main CI、OIDC 切换、正式 Release 或当次环境审批。
+- **Issue 跟踪**：Dev 在本机保存后同步阶段评论。
+
+<a id="r16-1-reuse-inspect"></a>
+
+## r16.1：复用已完成的续接 inspect 与只读请求重试（已批准）
+
+- **任务与输入**：`aca-cloud-deployment` / [#1](https://github.com/JumpStarGroup/copilot_sandbox/issues/1)，`SDLCRole_Architect`，2026-12-21 17:05 +08:00；工作目录及分支同 r16，HEAD `b471e574142fa50fc03a3b9105ebcf67770dd99a`，代码含未提交改动（内容标识见 [Dev 证据](../evidence/aca-cloud-deployment/dev-local-rehearsal-20261221-144409/content-id.txt)，该文件生成后 `release_gate.py`/测试又追加诊断改动）。依据：[需求 r17](../requirements/req-aca-cloud-deployment.md)（不变）、[已批准 r16](#r16-v017-continuation)、[Dev 14:20/14:44/15:05 记录](../development/dev-aca-cloud-deployment.md)。只修订 r16 §1.3 和 §2.3 的“请求结果未知”条款，其余 r16 条款、预算 60/25、审批、窗口、DBA/隔离证明均不变。
+- **触发事实（已核实）**：获批 [v0.1.9 运行 50740006307/1](https://github.com/JumpStarGroup/copilot_sandbox/actions/runs/50740006307) 按 r16 §1.3 启动了唯一 inspect `job-sandbox-first-migration-h21ig94`（`06:08:34Z–06:09:29Z` Succeeded），唯一回执 `schema_current/fenced`，source/target 均 `0009_keepalive_rules`。回执 `ingestion_time` 为 06:12:12.87Z，作业在 06:11:59.31Z 以 `request_outcome_unknown` 失败——失败发生在等待回执入库的轮询中（ARM GET 或日志查询的网络异常，具体请求因当时无查询审计而不可确定）。没有 checkpoint、App、reopen 或水位写入。固定 correlation `50244236678-1-inspect` 已被消费，r16 禁止以同一 correlation 再次 inspect。
+
+### 决策
+
+1. **采纳既有执行代替再次 inspect（替换 r16 §1.3 的“先执行一次 inspect”）。** 续接只接受一个硬编码的执行 `job-sandbox-first-migration-h21ig94`，不再 POST `/start`。prepare 与 complete 均逐项重验：ARM 完整 ID、`Succeeded`、单容器 `migration`、镜像等于原 artifact backend digest、命令 `python -m backend.cloud_release`、参数 `inspect 50244236678-1-inspect C0`、三项环境变量（Secret 引用而非值）、资源与当前 Job 模板一致；按其起止时间限定的唯一日志回执须精确为上述值。完整执行历史须恰为“原预检 + 三个事故执行 + 该执行”，任何其他执行（含任何 reopen correlation）、分页或不可读模板均停止。该例外不可配置、不可泛化到其他执行或 correlation。
+2. **inspect 时效风险与补偿条件（新增执行条件）。** 采纳的 inspect 证明的是 06:09:20Z 的状态，不是续接时刻。不新增数据库访问路径，补偿如下：
+   - Release 说明中的 `External writer isolation` 证明必须明确覆盖 **自 2026-12-21T06:09:20Z（或更早）持续至本次续接结束**；只覆盖更晚起点、或期间隔离中断/不明时，reviewer 不得批准。`DBA verification` 沿用 r16 §1.4，不因复用 inspect 而降低。
+   - 应用启动期间 gate 仍为 `fenced`，App 识别门闩不进行业务写入；最终 `50244236678-1-reopen` 由既有 `reopen` 在开门前重新验证 `fenced`、目标 schema、`inflight=false`、`idle=true`，失败或未知即停止。这是开门前唯一的实时数据库复核，故 reopen 门禁不得削弱或跳过。
+   - 若环境负责人无法提供上述持续隔离证明，本设计不可执行；需另行设计新的只读 DB 核验入口，不得以新 correlation 冒充旧 owner 或重跑 inspect。
+3. **只读请求有限重试（细化 r16 §2.3“任何请求结果未知……停止”）。** 该条款对**写请求**不变。对幂等只读请求放宽为：HTTP `GET`、以及仅匹配 `https://api.loganalytics.azure.com/v1/workspaces/<GUID>/query` 且带 query payload 的日志查询 POST，在网络级异常（`URLError`/`OSError`/超时/`http.client.HTTPException`）时**最多重试一次**，间隔 0.25 秒；HTTP 状态错误不重试。Job `/start`、App PATCH/start/stop、tags 及其他一切写请求永不重试；对写请求申请“可重试”须直接报错。重试后仍失败按原规则失败关闭。理由：读请求重放无副作用，旧行为把一次瞬时网络抖动放大成整次续接失败并消耗唯一 correlation。
+4. **可观测性。** 网络级未知结果的错误码改为 `request_outcome_unknown:<方法>:<arm|logs|github|web|other>:<异常类型>:attempts=<n>`，只含端点类别，不含路径、主机名或资源 ID，满足 AC-09。工作区 `log-sandbox-sea` 已于 2026-12-21 16:58 +08:00 按用户授权启用诊断设置 `query-audit`（仅 `Audit` 类别→同一工作区 `LAQueryLogs`），供日后对账受信身份的查询记录；它不进入发布门禁。
+
+### 验证映射（计划，不是通过证据）
+
+| 标准 | Dev 已有 / Test 应独立验证 |
+| --- | --- |
+| AC-11a/13 | 采纳路径零 `/start`；执行名、镜像、命令、参数、环境、资源、回执任一不符，历史出现额外执行或 reopen correlation，均在首写前拒绝；complete 再次重验。 |
+| AC-11a | GET/日志查询首次网络异常后成功；Job start 网络异常仅一次调用；对写请求设置可重试被拒；错误码不含资源路径。 |
+| AC-03a/13 | 隔离证明起点晚于 06:09:20Z 时人工门禁不放行（审阅检查项，非代码）；reopen 前 `idle/inflight` 失败时零开门。 |
+| AC-07a/08a/09 | 新受信 SHA、OIDC 精确重绑、caller PR、main CI、新 Release 与当次审批均按 r16 §2.1–2.2 重新取得；旧审批不复用。 |
+
+- **阻塞分类**：设计层无开发阻塞（实现已在本机完成，Dev 312 passed 与只读全链路预演到首写边界，见 Dev 15:05 记录）。后续仍需 Test 对当前内容独立验证；受保护 PR/OIDC/caller/新 Release/审批及上述持续隔离证明属于**真实执行条件**。
+- **人类批准**：本对话用户（GitHub `DevOps-zhuang`）于 **2026-12-21 17:27 +08:00** 明确回复“批准r16.1”，批准本节当前完整内容。本批准是设计批准，不代替独立 Test、受保护 PR、OIDC/caller 更新、环境审批、业务接受或云端执行授权。
+- **状态**：r16.1，2026-12-21，`SDLCRole_Architect`；**已获人类批准，可交 Dev/Test 按流程推进**。Issue 阶段评论尚未同步。
+- **Issue 跟踪**：已读取 #1 正文及评论分页；最新可见评论 ID `7903261721`（2026-12-21 06:05:03Z）。当前发现的 GitHub MCP 工具只有读取能力，没有评论写入工具，因此未同步批准评论；未改 Issue 正文、状态或标签。
+
 <a id="r16-v017-continuation"></a>
 
 ## r16：v0.1.7 `update-api` 后一次性续接（已批准）
